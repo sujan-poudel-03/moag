@@ -709,6 +709,23 @@ export const spawnGit: ChildGit = (args, cwd) => new Promise((resolve) => {
 });
 
 /* eslint-disable @typescript-eslint/no-var-requires */
+/**
+ * Which engines this child can use, and why an installed one cannot. The engine adapters are
+ * registered by a run's setup, which a probe never reaches: without registering them here every
+ * engine reads as absent with no reason, and ONOSOO says "no AI engine" on a machine that has one.
+ */
+export async function probeEngineReport(
+  detect: () => Promise<{ engines: string[]; issues: Record<string, string> }> = async () => {
+    const detection = require('../engine-detection');
+    const result = await detection.detectEngines();
+    return { engines: result.available, issues: detection.engineIssues(result) };
+  },
+  register: () => void = () => require('../adapters/index').registerAllEngines(),
+): Promise<{ engines: string[]; issues: Record<string, string> }> {
+  register();
+  return detect();
+}
+
 /** `moag remote-child`: read the spec from stdin, run it, exit. */
 export async function remoteChildMain(): Promise<number> {
   const { guardParentPipes, armDisconnectWatchdog } = require('../shared/worker-pipes');
@@ -749,12 +766,8 @@ export async function remoteChildMain(): Promise<number> {
     runPlanner: (engine, prompt, cwd, signal) => require('../adapters/index').getEngine(engine).runTask({ prompt, cwd, signal, costLabel: 'plan-generation' }),
     buildFullPlanPrompt: (prd) => require('../runner/prd-plan').buildFullPlanPrompt(prd),
     parseGeneratedPlan: (stdout) => require('../runner/prd-plan').parseGeneratedPlan(stdout),
-    detectEngines: async () => (await require('../engine-detection').detectEngines()).available,
-    detectEngineReport: async () => {
-      const detection = require('../engine-detection');
-      const result = await detection.detectEngines();
-      return { engines: result.available, issues: detection.engineIssues(result) };
-    },
+    detectEngines: async () => (await probeEngineReport()).engines,
+    detectEngineReport: () => probeEngineReport(),
     costLedger: require('../utils/cost-ledger').costLedger,
     setWorkspaceRoot: (root) => shim.__setWorkspaceRoot(root),
     armWatchdog: () => {

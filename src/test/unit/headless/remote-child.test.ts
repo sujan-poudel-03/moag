@@ -8,9 +8,8 @@ import * as path from 'path';
 import { PassThrough } from 'stream';
 import { buildPromptPlan } from '../../../headless/cli';
 import {
-  ChildInput, mirrorBranchGoneMessage, parseSpec, REMOTE_HOME_DIR, REMOTE_TASK_TIMEOUT_MS, RemoteChildDeps, RemoteRunSpec, reviewRemotePlan, runRemoteChild, transformGeneratedPlan,
-} from '../../../headless/remote-child';
-import { dehydratePlan } from '../../../models/plan';
+  ChildInput, mirrorBranchGoneMessage, parseSpec, probeEngineReport, REMOTE_HOME_DIR, REMOTE_TASK_TIMEOUT_MS, RemoteChildDeps, RemoteRunSpec, reviewRemotePlan, runRemoteChild, transformGeneratedPlan,
+} from '../../../headless/remote-child';import { dehydratePlan } from '../../../models/plan';
 import { Plan, PlanFile, TaskStatus } from '../../../models/types';
 import { buildFullPlanPrompt, parseGeneratedPlan } from '../../../runner/prd-plan';
 
@@ -428,6 +427,16 @@ describe('remote child — probe engine issues', () => {
     await runRemoteChild({ op: 'probe', protectedPaths: [], projects: [], engineEnv: {} }, { ...h2.deps, home: h2.home, detectEngineReport: async () => { throw new Error('boom'); } });
     assert.deepEqual(h2.lines[0].engines, []);
     assert.deepEqual(h2.lines[0].engineIssues, {});
+  });
+
+  it('registers the engine adapters before detecting: a probe never runs a setup that would', async () => {
+    const order: string[] = [];
+    const report = await probeEngineReport(
+      async () => { order.push('detect'); return { engines: ['claude'], issues: {} }; },
+      () => { order.push('register'); },
+    );
+    assert.deepEqual(report, { engines: ['claude'], issues: {} });
+    assert.deepEqual(order, ['register', 'detect']);
   });
 });
 

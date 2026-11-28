@@ -14,6 +14,7 @@ GitHub release notes (see docs/RELEASING.md). Compare links are at the end.
 
 ### Fixed
 
+- **ONOSOO no longer says "no AI engine" on a machine that has one.** The daemon's engine check ran before MOAG had loaded its engines, so every engine read as missing, with no reason given. It loads them first now, and Claude Code, Codex, Gemini and Ollama are reported when they are installed and signed in.
 - **"No test stage" now points at a control that exists.** The sidebar hint said to right-click a stage, but no stage row has that menu. **MOAG: Toggle Test Phase** is now in the Command Palette, asks which stage when the plan has more than one, and the hint names it.
 
 ## [0.11.0] - 2026-11-26
