@@ -70,6 +70,27 @@ describe('ONOSOO approved projects — delivery settings', () => {
   });
 });
 
+describe('ONOSOO approved projects — preview settings (v1.3)', () => {
+  const entry = (dir: string, extra: Record<string, unknown> = {}) => ({ id: 'web', name: 'Web', path: dir, ...extra });
+
+  it('reads preview.command and preview.install; absent means the defaults', () => {
+    const none = load(v1([entry(repo())]));
+    assert.equal(none.projects[0].preview, undefined);
+    const out = load(v1([entry(repo(), { preview: { command: ' pnpm dev --port {port} ', install: 'pnpm i' } })]));
+    assert.deepEqual(out.projects[0].preview, { command: 'pnpm dev --port {port}', install: 'pnpm i' });
+    assert.deepEqual(out.errors, []);
+  });
+
+  it('a bad preview value is ignored with a note, and the project still loads', () => {
+    for (const preview of ['npm run dev', [1], { command: 5 }, { command: 'a\nb' }, { install: 'x'.repeat(501) }, { command: '' }]) {
+      const out = load(v1([entry(repo(), { preview })]));
+      assert.equal(out.projects.length, 1, JSON.stringify(preview));
+      assert.equal(out.projects[0].preview, undefined, JSON.stringify(preview));
+      assert.match(out.errors.join('\n'), /preview/);
+    }
+  });
+});
+
 describe('ONOSOO approved projects — file level', () => {
   it('pins the exported constants', () => {
     assert.equal(PROJECTS_FILE, 'projects.json');

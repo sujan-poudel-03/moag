@@ -23,6 +23,25 @@ import {
 /** The command kinds the MOAG daemon handles (the host agent asks for its own). */
 export const DAEMON_COMMAND_KINDS = ['stop', 'retry', 'approve', 'skip', 'start-run'] as const;
 
+/** Protocol v1.3 builder features, and the command kinds each one adds to the poll. */
+export const BUILDER_FEATURES = ['restore', 'attachments', 'local-preview', 'publish'] as const;
+export type BuilderFeature = typeof BUILDER_FEATURES[number];
+export const FEATURE_COMMAND_KINDS: Readonly<Record<BuilderFeature, readonly string[]>> = Object.freeze({
+  'restore': ['restore'],
+  'attachments': [],
+  'local-preview': ['preview-start', 'preview-stop'],
+  'publish': ['publish'],
+});
+
+/** The kinds the daemon polls for: the v1.1 ones, plus those of the features it reports (and only those). */
+export function pollKinds(features: readonly string[] = []): string[] {
+  const out: string[] = [...DAEMON_COMMAND_KINDS];
+  for (const f of BUILDER_FEATURES) {
+    if (features.includes(f)) { for (const k of FEATURE_COMMAND_KINDS[f]) { if (!out.includes(k)) { out.push(k); } } }
+  }
+  return out;
+}
+
 const COMMAND_ID_RE = /^[A-Za-z0-9-]{1,64}$/;
 
 /** A command as polled. A malformed one with a usable id comes back as `{ id, invalid }` so it can be rejected. */
@@ -52,6 +71,10 @@ export interface Capabilities {
   engines: string[];
   /** engine id → why an installed engine cannot be used (not signed in). Only present when there is one. */
   engine_issues?: Record<string, string>;
+  /** Protocol v1.3: the builder features this machine takes. Absent: none (an older ONOSOO ignores it). */
+  features?: BuilderFeature[];
+  /** Protocol v1.3: the dev servers MOAG runs on this PC (≤ 20). Only sent with `local-preview`. */
+  local_previews?: Array<{ project_id: string; branch: string; port: number; status: 'starting' | 'running' | 'stopped' | 'failed'; message: string; at: string }>;
 }
 
 export interface OnosooControlOptions {
@@ -188,9 +211,9 @@ export class OnosooControl {
    * Ask for queued commands. Resolves the commands (possibly none); `'stop'` when polling
    * must end for good (key revoked, or a 400 for the poll body); `{ waitMs }` to try later.
    */
-  async poll(): Promise<PolledCommand[] | 'stop' | { waitMs: number }> {
+  async poll(kinds: readonly string[] = DAEMON_COMMAND_KINDS): Promise<PolledCommand[] | 'stop' | { waitMs: number }> {
     if (this.revoked || this.pollStopped) { return 'stop'; }
-    const res = await this.post('commands/poll', { kinds: [...DAEMON_COMMAND_KINDS] });
+    const res = await this.post('commands/poll', { kinds: [...kinds] });
     if (!res) { return { waitMs: this.transient('network', 'ONOSOO commands: the server could not be reached; retrying.') }; }
     if (res.status === 401 || res.status === 403) { this.revoke(); return 'stop'; }
     if (res.status === 429) { return { waitMs: this.retryAfter(res) }; }

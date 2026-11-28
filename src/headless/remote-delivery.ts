@@ -170,27 +170,39 @@ export function deliveryBody(req: Pick<DeliveryRequest, 'projectName' | 'planNam
 }
 
 /**
+ * Push one MOAG branch of the project to origin: explicit refspec, no force, hooks off. Shared by
+ * delivery and by `restore` (protocol v1.3), which pushes the restore commit the same way.
+ */
+export async function pushRunBranch(
+  req: Pick<DeliveryRequest, 'projectPath' | 'branch' | 'branchPrefix'>, deps: Pick<DeliveryDeps, 'git'>,
+): Promise<{ ok: true } | { ok: false; reason: 'unsafe-branch' | 'no-branch' | 'no-remote' | 'push-failed'; message: string }> {
+  if (!isDeliverableBranch(req.branch, req.branchPrefix)) {
+    return { ok: false, reason: 'unsafe-branch', message: `The branch "${req.branch.slice(0, 80)}" is not one MOAG may push, so nothing was pushed.` };
+  }
+  const ref = `refs/heads/${req.branch}`;
+
+  const exists = await deps.git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], req.projectPath);
+  if (!exists.ok) { return { ok: false, reason: 'no-branch', message: 'The run left no branch in the project, so there is nothing to push.' }; }
+
+  const remote = await deps.git(['remote', 'get-url', 'origin'], req.projectPath);
+  if (!remote.ok) { return { ok: false, reason: 'no-remote', message: 'The project has no "origin" remote to push to.' }; }
+
+  // An explicit refspec and no force: a branch someone moved on the remote is refused, never overwritten.
+  const pushed = await deps.git(['push', '--no-verify', 'origin', `${ref}:${ref}`], req.projectPath);
+  if (!pushed.ok) {
+    return { ok: false, reason: 'push-failed', message: `The branch could not be pushed. ${classifyGitFailure(pushed.message).text}` };
+  }
+  return { ok: true };
+}
+
+/**
  * Push the run's branch, and open a draft pull request when asked. Never throws; every failure is a
  * `pr-skipped` result with a reason a person can act on.
  */
 export async function deliverBranch(req: DeliveryRequest, deps: DeliveryDeps): Promise<DeliveryResult> {
   if (req.mode === 'off') { return { event: null, note: 'delivery is off for this project' }; }
-  if (!isDeliverableBranch(req.branch, req.branchPrefix)) {
-    return skipped('unsafe-branch', `The branch "${req.branch.slice(0, 80)}" is not one MOAG may push, so nothing was pushed.`);
-  }
-  const ref = `refs/heads/${req.branch}`;
-
-  const exists = await deps.git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], req.projectPath);
-  if (!exists.ok) { return skipped('no-branch', 'The run left no branch in the project, so there is nothing to push.'); }
-
-  const remote = await deps.git(['remote', 'get-url', 'origin'], req.projectPath);
-  if (!remote.ok) { return skipped('no-remote', 'The project has no "origin" remote to push to.'); }
-
-  // An explicit refspec and no force: a branch someone moved on the remote is refused, never overwritten.
-  const pushed = await deps.git(['push', '--no-verify', 'origin', `${ref}:${ref}`], req.projectPath);
-  if (!pushed.ok) {
-    return skipped('push-failed', `The branch could not be pushed. ${classifyGitFailure(pushed.message).text}`);
-  }
+  const push = await pushRunBranch(req, deps);
+  if (!push.ok) { return skipped(push.reason, push.message); }
   if (req.mode === 'branch') { return { event: null, note: `pushed ${req.branch}` }; }
 
   const outcome = deps.openPr({

@@ -357,6 +357,8 @@ export class RemoteSupervisor {
     try {
       const out = await this.o.deliver(exitCode);
       r.delivery = out.note.slice(0, 300);
+      // Kept whole (the note may be cut): `publish` merges exactly this pull request.
+      if (out.event?.event === 'pr-created' && typeof out.event.url === 'string') { r.prUrl = out.event.url.slice(0, 500); }
       if (out.event) {
         const relay = this.ensureRelay();
         try { relay?.record({ ...out.event, ts: this.now().toISOString() }); } catch { /* never disturbs the run */ }

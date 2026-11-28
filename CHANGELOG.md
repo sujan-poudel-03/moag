@@ -8,6 +8,14 @@ GitHub release notes (see docs/RELEASING.md). Compare links are at the end.
 
 ## [Unreleased]
 
+### Added
+
+- **Restore from ONOSOO (Builds protocol v1.3).** A `restore` command puts a thread's branch back to how a finished run left it, as one new commit on top (nothing rewritten), and pushes it when delivery is `branch` or `draft-pr`. It never touches your folder, runs no engine and spends nothing; it is refused while the branch is checked out somewhere or a run is working on it.
+- **Images with a message.** A start-run can carry up to 5 screenshots. The daemon downloads them before the run starts (only from the paired ONOSOO, at most 5 MB each, png, jpeg, webp or gif), keeps them outside the project, tells the engine where they are, and removes them when the run ends. A download that fails refuses the run with the reason. Local mode only.
+- **Local preview.** `preview-start` / `preview-stop` run the project's dev server on this PC for ONOSOO's Preview tab: a preview copy of the branch under MOAG's state folder, dependencies installed when the lock file changed, `preview.command` / `preview.install` in `projects.json` (defaults `npm run dev -- --port {port}` and `npm ci`), a proxy on 127.0.0.1 that passes hot reload through and adds an element picker to HTML pages, and the preview follows each finished run on its branch. Local mode only. See "Builder features on your own PC" in `docs/onosoo-builds.md`.
+- **Publish.** A `publish` command marks the run's draft pull request ready and merges it with `gh`, so the repository's own deploy runs; GitHub's refusal comes back as the reason.
+- The daemon reports `features` and `local_previews` in its capabilities and polls for the new commands only when it has the feature.
+
 ### Upgrade notes
 
 - **`agentTaskPlayer.parallelPlaylists` is now `agentTaskPlayer.parallelStages`**, so the Settings editor shows **Parallel Stages**. Nothing to do: a value set under the old name is still used while the new one is unset, and VS Code marks the old one as deprecated. The headless CLI's config file reads both names the same way.

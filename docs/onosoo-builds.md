@@ -382,6 +382,63 @@ Cloudflare. All steps are in [host-agent.md](host-agent.md). In short:
 
 Only images from **public** registries can be used: previews never get your Docker logins.
 
+## Builder features on your own PC (protocol v1.3)
+
+With the daemon running in local mode (`"mode": "local"` in `projects.json`), ONOSOO's Dev thread
+works like a chat-to-app builder. The daemon tells ONOSOO which of these it takes (`features` in its
+capabilities); ONOSOO shows a control only when the machine reported it. Restore and publish also
+work in the isolated mode; attachments and local previews are local mode only.
+
+### Restore
+
+**Restore** on a message puts the thread's branch back to how that run left it. MOAG writes one new
+commit on top of the branch (`Restore to the version from run <run id>`) whose files are exactly that
+run's last commit, and moves the branch only if nothing else moved it meanwhile. Nothing is
+rewritten: restoring a later run undoes it. It never checks anything out in your folder, runs no
+engine and spends nothing; with delivery `branch` or `draft-pr` the new commit is pushed.
+
+It is refused when the run did not finish, the branch no longer contains that run's commit, a run
+is working on the branch right now, or the branch is checked out in your project folder or one of
+its worktrees (switch that folder to another branch first).
+
+### Attached images
+
+Up to 5 screenshots (png, jpeg, webp or gif, at most 5 MB each) can go with a message. The daemon
+downloads them before the run starts, only from the ONOSOO it is paired with, into
+`<state dir>/local-runner/.moag-remote/attachments/<run id>/` (never your project or the run's
+worktree), and adds their paths to the goal so the engine looks at them. If one cannot be
+downloaded, the run is refused with the reason instead of starting without it. The folder is removed
+when the run ends.
+
+### Local preview
+
+**Preview** runs the project's dev server on this PC and ONOSOO shows it in a frame at
+`http://localhost:<port>/`. MOAG keeps one preview copy per project (a git worktree under
+`<state dir>/local-runner/previews/`, never your folder), checks out the branch's latest commit,
+installs dependencies when the lock file changed, and starts the dev server. A run on that branch
+that finishes moves the copy to its new commit, so the page reloads by itself. A small proxy in
+front of the dev server (on 127.0.0.1 only) passes HTTP and hot reload through and adds one script
+to HTML pages, so you can pick an element in the preview and ONOSOO puts it in the message box.
+
+By default MOAG runs `npm ci` (or `npm install` without a `package-lock.json`) and then
+`npm run dev -- --port {port}` with `PORT` set. Set your own per project in `projects.json`:
+
+```json
+{ "id": "shop", "name": "Shop", "path": "C:\\code\\shop",
+  "preview": { "command": "pnpm dev --port {port} --strictPort", "install": "pnpm install --frozen-lockfile" } }
+```
+
+`{port}` is replaced by the port MOAG picked. Both commands run through the shell in the preview
+copy, as you. A dev server that does not answer within 5 minutes is reported as failed with the last
+lines of its output. Previews stop when the daemon stops.
+
+### Publish
+
+**Publish** ships a thread's work: MOAG marks the run's draft pull request ready and merges it
+(`gh pr ready`, then `gh pr merge --merge`), so your repository's own deploy runs. It needs delivery
+`draft-pr` and a pull request opened for the thread, and `gh` signed in on this PC. When GitHub
+refuses (checks failing, a conflict, a review required), ONOSOO shows GitHub's reason.
+
 ## Troubleshooting
 
 | What you see | Likely cause | What to do |

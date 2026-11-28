@@ -43,6 +43,12 @@ describe('ONOSOO control — poll', () => {
     assert.deepEqual([...DAEMON_COMMAND_KINDS], ['stop', 'retry', 'approve', 'skip', 'start-run']);
   });
 
+  it('asks for the kinds it is given (v1.3 features add theirs)', async () => {
+    const { control, calls } = client([ok({ commands: [] })]);
+    await control.poll(['stop', 'restore', 'publish']);
+    assert.deepEqual(calls[0].body, { kinds: ['stop', 'restore', 'publish'] });
+  });
+
   it('a base URL with a path keeps it', async () => {
     const control = new OnosooControl({
       config: { ...CONFIG, endpoint: 'http://127.0.0.1:54321/sub/functions/v1/builds/events' },

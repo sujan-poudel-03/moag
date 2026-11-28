@@ -12,6 +12,7 @@ import { Plan, PlanFile, TaskStatus } from '../models/types';
 import { prepareGateResume, GateResumeKind, GateResumeResult } from '../shared/ship-gate';
 import { PLANNER_LOCKED_ENGINES } from '../shared/worker-config';
 import type { ApprovedProjects, ApprovedProject } from './onosoo-projects';
+import { AttachmentRef, parseAttachments } from './remote-attachments';
 import type { RemoteRunRecord } from './remote-runs';
 
 export const MAX_PRD_BYTES = 100 * 1024;
@@ -43,6 +44,8 @@ export interface StartRunPayload {
   engine?: string;
   budget_usd?: number;
   continue_branch?: string;
+  /** Images the person attached (protocol v1.3, feature `attachments`), shape-checked only. */
+  attachments?: AttachmentRef[];
 }
 export interface RunPayload { run_id: string; task_id?: string }
 
@@ -50,7 +53,10 @@ export type ValidPayload =
   | { kind: 'start-run'; payload: StartRunPayload }
   | { kind: 'stop'; payload: RunPayload }
   | { kind: 'retry'; payload: RunPayload }
-  | { kind: 'approve' | 'skip'; payload: Required<RunPayload> };
+  | { kind: 'approve' | 'skip'; payload: Required<RunPayload> }
+  | { kind: 'restore' | 'publish'; payload: { run_id: string } }
+  | { kind: 'preview-start'; payload: { project_id: string; branch: string } }
+  | { kind: 'preview-stop'; payload: { project_id: string } };
 
 const optStr = (v: unknown): v is string | undefined => v === undefined || v === null || typeof v === 'string';
 
@@ -88,7 +94,27 @@ export function validatePayload(kind: string, payload: unknown): { ok: true; val
       if (typeof p.engine === 'string' && p.engine) { value.engine = p.engine; }
       if (typeof p.budget_usd === 'number') { value.budget_usd = p.budget_usd; }
       if (typeof p.continue_branch === 'string' && p.continue_branch) { value.continue_branch = p.continue_branch; }
+      if (p.attachments !== undefined && p.attachments !== null) {
+        const a = parseAttachments(p.attachments);
+        if (!a.ok) { return bad(a.message); }
+        if (a.list.length > 0) { value.attachments = a.list; }
+      }
       return { ok: true, value: { kind: 'start-run', payload: value } };
+    }
+    case 'restore':
+    case 'publish': {
+      if (typeof p.run_id !== 'string' || !RUN_ID_RE.test(p.run_id)) { return bad('The command does not name a valid run.'); }
+      return { ok: true, value: { kind, payload: { run_id: p.run_id } } };
+    }
+    case 'preview-start':
+    case 'preview-stop': {
+      if (typeof p.project_id !== 'string' || p.project_id.length === 0 || p.project_id.length > 64) { return bad('The preview does not name a project.'); }
+      if (kind === 'preview-stop') { return { ok: true, value: { kind, payload: { project_id: p.project_id } } }; }
+      const b = p.branch;
+      if (typeof b !== 'string' || !BRANCH_RE.test(b) || b.startsWith('-') || b.startsWith('.') || b.includes('..') || b.includes('//') || b.endsWith('/') || b.endsWith('.lock')) {
+        return bad('The preview does not name a valid branch.');
+      }
+      return { ok: true, value: { kind, payload: { project_id: p.project_id, branch: b } } };
     }
     default:
       return bad(`MOAG does not handle "${String(kind).slice(0, 40)}" commands.`);

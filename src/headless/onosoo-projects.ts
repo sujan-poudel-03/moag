@@ -29,7 +29,17 @@ export interface ApprovedProject {
   delivery?: 'off' | 'branch' | 'draft-pr';
   /** The branch a delivered pull request targets; the repository default when absent. */
   prBase?: string;
+  /**
+   * Local preview (protocol v1.3): `command` starts the dev server (`{port}` is replaced by the port
+   * MOAG picked; default `npm run dev -- --port {port}`), `install` installs dependencies (default
+   * `npm ci` with a package-lock.json, else `npm install`). Both run through the shell, in MOAG's
+   * preview checkout of the project, as this PC's user. Never sent to ONOSOO.
+   */
+  preview?: { command?: string; install?: string };
 }
+
+/** Longest preview command accepted from projects.json. */
+export const MAX_PREVIEW_COMMAND = 500;
 
 export type ProjectsMode = 'local' | 'isolated';
 
@@ -218,6 +228,22 @@ export function loadApprovedProjects(stateDir: string, opts: LoadApprovedProject
         else { errors.push(`${label}: pr_base must be a plain branch name (got ${JSON.stringify(entry.pr_base)}); the repository default is used.`); }
       }
 
+      // Preview commands fail closed one by one: a bad one is ignored (the default is used), with a note.
+      let preview: { command?: string; install?: string } | undefined;
+      if (entry.preview !== undefined) {
+        if (!entry.preview || typeof entry.preview !== 'object' || Array.isArray(entry.preview)) {
+          errors.push(`${label}: preview must be an object like { "command": "npm run dev -- --port {port}" }; the defaults are used.`);
+        } else {
+          const pv = entry.preview as Record<string, unknown>;
+          for (const f of ['command', 'install'] as const) {
+            const v = pv[f];
+            if (v === undefined) { continue; }
+            if (typeof v === 'string' && v.trim() && v.length <= MAX_PREVIEW_COMMAND && !/[\r\n\0]/.test(v)) { preview = { ...preview, [f]: v.trim() }; }
+            else { errors.push(`${label}: preview.${f} must be one line of text (at most ${MAX_PREVIEW_COMMAND} characters); the default is used.`); }
+          }
+        }
+      }
+
       let real: string;
       try { real = realpath(p); } catch { reject(`path could not be resolved: ${p}`); return; }
       const cmp = comparable(real, platform);
@@ -226,7 +252,7 @@ export function loadApprovedProjects(stateDir: string, opts: LoadApprovedProject
         return;
       }
 
-      accepted.push({ project: { id, name: name.slice(0, MAX_NAME), kinds, path: real, ...(delivery !== 'off' ? { delivery } : {}), ...(prBase ? { prBase } : {}) }, cmp, label });
+      accepted.push({ project: { id, name: name.slice(0, MAX_NAME), kinds, path: real, ...(delivery !== 'off' ? { delivery } : {}), ...(prBase ? { prBase } : {}), ...(preview ? { preview } : {}) }, cmp, label });
     });
 
     // Overlapping repositories reject both: a run in one would touch the other.
