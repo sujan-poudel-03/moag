@@ -166,6 +166,8 @@ interface LaunchRequest {
   expectedTip?: string;
   /** How the plan is (or was) made: a goal-only plan never gets a ship gate. */
   planKind: 'goal' | 'prd';
+  /** Plan first: the run writes a plan and changes nothing. */
+  mode?: 'plan';
   /** Start a fresh branch from this commit (a parent run whose branch never reached the project). */
   startSha?: string;
   parentRunId?: string;
@@ -407,7 +409,7 @@ export class CommandHost {
     const ok = iso?.ok === true;
     // Version commands (v1.3): revert-version whenever git can run; publish only when a project opts in, locally.
     const commands = this.o.versionDeps
-      ? ['revert-version', ...(projects.projects.some((p) => p.publish === 'merge') ? ['publish'] : [])]
+      ? ['revert-version', 'plan-mode', ...(projects.projects.some((p) => p.publish === 'merge') ? ['publish'] : [])]
       : [];
     return {
       mode: projects.mode === 'local' ? 'local' : 'isolated',
@@ -599,6 +601,7 @@ export class CommandHost {
       project: decision.project, engine: decision.engine, allotment: decision.allotment,
       goal: payload.goal, prd: payload.prd, continueBranch: payload.continue_branch, projects, iso,
       planKind: payload.prd ? 'prd' : 'goal',
+      ...(payload.mode === 'plan' ? { mode: 'plan' as const } : {}),
     });
   }
 
@@ -715,6 +718,7 @@ export class CommandHost {
     const specLine = JSON.stringify({
       op: 'run', runId, projectId: r.project.id, branch, branchPrefix: this.o.branchPrefix, baseSha: inbound.baseSha, startSha: inbound.startSha,
       engine: r.engine, engines, allotment: r.allotment, bundleBytes: inbound.bundle.length, engineEnv: this.o.engineEnv, planKind: r.planKind,
+      ...(r.mode === 'plan' ? { mode: 'plan' } : {}),
       ...(r.resumeFromMirrorBranch ? { resumeFromMirrorBranch: r.resumeFromMirrorBranch } : {}),
       ...(r.expectedTip ? { expectedTip: r.expectedTip } : {}),
       ...(r.projects.mode === 'local' && this.o.localRoot ? { localRoot: this.o.localRoot } : {}),

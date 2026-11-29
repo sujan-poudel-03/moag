@@ -96,6 +96,8 @@ export interface RemoteRunSpec {
   engines?: string[];
   /** How the original run's plan was made: a PRD plan gets ship gates, a goal-only plan does not. */
   planKind?: 'goal' | 'prd';
+  /** Plan first: the one task asks for a plan, and whatever the engine changed is discarded afterwards. */
+  mode?: 'plan';
   /**
    * Resume from the runner mirror's own refs/heads/<this> (a parent whose commits never
    * reached the project). `startSha` is then the project-known base the bundle is cut from.
@@ -166,6 +168,7 @@ export function parseSpec(line: string): RemoteChildSpec | null {
   return {
     ...(Array.isArray(o.engines) ? { engines: [...o.engines as string[]] } : {}),
     ...(o.planKind === 'goal' || o.planKind === 'prd' ? { planKind: o.planKind } : {}),
+    ...(o.mode === 'plan' && !o.prd && !o.snapshot ? { mode: 'plan' as const } : {}),
     ...(typeof o.resumeFromMirrorBranch === 'string' && BRANCH.test(o.resumeFromMirrorBranch) && !o.resumeFromMirrorBranch.includes('..')
       ? { resumeFromMirrorBranch: o.resumeFromMirrorBranch } : {}),
     ...(typeof o.expectedTip === 'string' && SHA.test(o.expectedTip) ? { expectedTip: o.expectedTip } : {}),
@@ -484,6 +487,23 @@ async function updateMirror(spec: RemoteRunSpec, mirror: string, bundle: Buffer,
   return null;
 }
 
+/**
+ * The instructions of a plan-first run. The engine is asked, in words, to change nothing; the run also throws away
+ * any change it makes anyway (discardPlanChanges), so asking is not the only safeguard.
+ */
+export function planOnlyPrompt(goal: string): string {
+  return [
+    'PLAN ONLY. Do not create, edit, move or delete any file, and do not run any command that changes anything.',
+    'Read whatever you need, then reply with exactly these three parts:',
+    '1. Approach: two or three sentences.',
+    '2. Steps: a numbered list, each step one concrete action.',
+    '3. Files: the files you expect to change, one per line.',
+    '',
+    'Request:',
+    goal,
+  ].join('\n');
+}
+
 /** Build the plan the run executes (resume snapshot, goal, or PRD). Throws a readable Error. */
 async function buildRunPlan(spec: RemoteRunSpec, runDir: string, wt: string, execConfigPath: string, signal: AbortSignal, deps: RemoteChildDeps): Promise<Plan> {
   const allowed = spec.engines && spec.engines.length > 0 ? spec.engines : [spec.engine];
@@ -494,7 +514,12 @@ async function buildRunPlan(spec: RemoteRunSpec, runDir: string, wt: string, exe
     if (refusal) { throw new Error(refusal); }
     return hydratePlan(file, 'remote snapshot');
   }
-  if (!spec.prd) { return deps.buildPromptPlan(spec.goal as string, spec.engine); }
+  if (!spec.prd) {
+    const plan = deps.buildPromptPlan(spec.mode === 'plan' ? planOnlyPrompt(spec.goal as string) : (spec.goal as string), spec.engine);
+    // The run is named by the request, not by the instructions around it.
+    if (spec.mode === 'plan') { plan.playlists[0].tasks[0].name = `Plan: ${(spec.goal as string).slice(0, 52)}`; }
+    return plan;
+  }
 
   // Planning: no tools pre-approved, cwd = an empty dir (no repo-shipped engine config loads).
   const planCwd = path.join(runDir, 'plan-cwd');
@@ -650,6 +675,7 @@ async function runRun(spec: RemoteRunSpec, deps: RemoteChildDeps): Promise<numbe
     try {
       if (stopped) { return 2; }
       code = await deps.runAfterWiring(args, ctx, plan, '<remote>', events, { branch: spec.branch });
+      if (spec.mode === 'plan') { await discardPlanChanges(spec, wt, deps); }
     } finally {
       reportStatuses();
       runner.off?.('task-completed', reportStatuses);
@@ -671,6 +697,19 @@ async function runRun(spec: RemoteRunSpec, deps: RemoteChildDeps): Promise<numbe
     }
     await deps.git(['worktree', 'prune'], mirror);
   }
+}
+
+/**
+ * A plan run changes nothing. If the engine edited or committed anyway, put the worktree back on the commit the run
+ * started from, so no branch of changes is delivered, and say so.
+ */
+export async function discardPlanChanges(spec: RemoteRunSpec, wt: string, deps: RemoteChildDeps): Promise<void> {
+  const dirty = (await deps.git(['status', '--porcelain'], wt)) ?? '';
+  const head = ((await deps.git(['rev-parse', 'HEAD'], wt)) ?? '').trim();
+  if (!dirty.trim() && (head === '' || head === spec.startSha)) { return; }
+  await deps.git(['reset', '--hard', spec.startSha], wt);
+  await deps.git(['clean', '-fd'], wt);
+  deps.emit({ event: 'warning', message: 'The engine changed files while only planning. Its changes were discarded.' });
 }
 
 /** Run one remote job. Never throws: a failure is an `error` line and exit 2. */

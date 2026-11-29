@@ -433,13 +433,13 @@ describe('CommandHost and the version commands (fakes: git is real only where a 
     ({ id, kind: 'publish', payload: { project_id: 'web', branch: 'moag/feat-1', confirm: true, ...over }, requested_by: 'Ana' });
   const last = (c: FakeControl, id: string): CommandResult => c.results.filter((r) => r.id === id).pop()!.result;
 
-  it('capabilities list revert-version, and publish only for a machine that opted in', async () => {
+  it('capabilities list revert-version and plan-mode, and publish only for a machine that opted in', async () => {
     const a = host();
     await a.h.tick();
-    assert.deepEqual(a.control.caps[0].commands, ['revert-version']);
+    assert.deepEqual(a.control.caps[0].commands, ['revert-version', 'plan-mode']);
     a.set([proj(repo, { publish: 'merge' })]);
     await a.h.tick();
-    assert.deepEqual(a.control.caps[1].commands, ['revert-version', 'publish']);
+    assert.deepEqual(a.control.caps[1].commands, ['revert-version', 'plan-mode', 'publish']);
     assert.ok(!JSON.stringify(a.control.caps).includes('"merge"'), 'the setting itself is never reported');
     assert.ok(!JSON.stringify(a.control.caps).includes(repo.project));
     // Unchanged capabilities are not resent.

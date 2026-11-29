@@ -14,6 +14,8 @@ GitHub release notes (see docs/RELEASING.md). Compare links are at the end.
 
 ### Added
 
+- **Plan first (ONOSOO chat).** A request sent with Plan first ticked makes a run that reads the project and replies with a plan (approach, steps, files) and changes nothing. If the engine edits or commits anyway, the run puts the worktree back on its starting commit and says so. The machine reports `plan-mode` in its capabilities. Approving the plan starts an ordinary build run from ONOSOO.
+
 - **ONOSOO can ask this PC to go back to an earlier version, and to publish a branch (protocol 1.3).** `revert-version` makes a new `moag/revert-…` branch that undoes the later commits in a separate worktree, pushes it and opens a draft pull request; it uses no AI engine and never touches your checkout, and a conflict leaves nothing behind. `publish` merges a branch's pull request into its base, but only for a project whose `projects.json` entry says `"publish": "merge"` (off by default, not switchable from the web). The daemon lists what it can run in its capabilities, and results can now carry the branch, base, pull request link and whether it merged. See docs/onosoo-remote.md.
 
 ### Fixed

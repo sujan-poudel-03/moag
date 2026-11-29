@@ -43,6 +43,8 @@ export interface StartRunPayload {
   engine?: string;
   budget_usd?: number;
   continue_branch?: string;
+  /** Protocol 1.3: "plan" asks for a written plan and no change. Absent means build. */
+  mode?: 'plan';
 }
 export interface RunPayload { run_id: string; task_id?: string }
 export interface RevertVersionPayload { project_id: string; to_branch: string; from_branch: string }
@@ -85,7 +87,14 @@ export function validatePayload(kind: string, payload: unknown): { ok: true; val
       if (p.budget_usd !== undefined && p.budget_usd !== null && typeof p.budget_usd !== 'number') {
         return bad('The run\'s budget must be a number of dollars.');
       }
+      if (p.mode !== undefined && p.mode !== null && p.mode !== '' && p.mode !== 'build' && p.mode !== 'plan') {
+        return bad('The run\'s mode must be plan or build.');
+      }
+      if (p.mode === 'plan' && typeof p.prd === 'string' && p.prd.trim()) {
+        return bad('Plan first works on a typed request, not on a PRD note.');
+      }
       const value: StartRunPayload = { project_id: p.project_id };
+      if (p.mode === 'plan') { value.mode = 'plan'; }
       if (typeof p.goal === 'string' && p.goal.trim()) { value.goal = p.goal; }
       if (typeof p.prd === 'string' && p.prd.trim()) { value.prd = p.prd; }
       if (typeof p.prd_title === 'string') { value.prd_title = p.prd_title.slice(0, 200); }
