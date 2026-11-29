@@ -32,7 +32,7 @@ function info(taskId: string, status: TaskStatus): TaskSettledInfo {
   return { taskId, status, cwd: '/w', snapshotRef: null, headRef: null, untrackedAtStart: [], commit: null };
 }
 
-function setup(opts: { makeRedactor?: () => Redactor; collect?: (i: TaskSettledInfo, r: Redactor) => Promise<TaskChangesPayload | null> } = {}) {
+function setup(opts: { answers?: boolean; makeRedactor?: () => Redactor; collect?: (i: TaskSettledInfo, r: Redactor) => Promise<TaskChangesPayload | null> } = {}) {
   const runner = new FakeRunner();
   const lines: Array<Record<string, unknown>> = [];
   const redactorsSeen: Redactor[] = [];
@@ -42,6 +42,7 @@ function setup(opts: { makeRedactor?: () => Redactor; collect?: (i: TaskSettledI
   const unwire = wireTaskReporting(runner, {
     cwd: '/w',
     emit: (l) => lines.push(l),
+    answers: opts.answers,
     makeRedactor: opts.makeRedactor ?? (() => createRedactor([])),
     collect: async (i, r) => { redactorsSeen.push(r); return opts.collect ? opts.collect(i, r) : payload(i.taskId); },
   });
@@ -160,5 +161,42 @@ describe('headless task reporting — secret values', () => {
     fs.writeFileSync(path.join(dir, '.env'), 'DB_PASSWORD=supersecret99\nPORT=3000\n');
     const values = reportingSecretValues(dir, { ANTHROPIC_API_KEY: 'anthropic-key-value', OTHER: 'not-included-value' }, ['device-key-1234']);
     assert.deepEqual(values, ['supersecret99', 'anthropic-key-value', 'device-key-1234']);
+  });
+});
+
+describe('headless task reporting: task-answer', () => {
+  it('emits the redacted written reply after a completed task, with no raw output while it runs', async () => {
+    const { runner, lines } = setup({ answers: true, makeRedactor: () => createRedactor([SECRET]) });
+    await runner.hook!(info('t1', TaskStatus.Completed), new AbortController().signal);
+    runner.emit('task-completed', { id: 't1' }, { stdout: `I am on branch main. key ${SECRET}`, stderr: '' });
+    const answer = lines.find((l) => l.event === 'task-answer');
+    assert.ok(answer);
+    assert.equal(answer.id, 't1');
+    assert.ok(String(answer.text).startsWith('I am on branch main.'));
+    assert.ok(!String(answer.text).includes(SECRET), 'a secret must never leave the machine');
+    assert.equal(answer.truncated, false);
+  });
+
+  it('keeps the start of a long reply and says it was cut', async () => {
+    const { runner, lines } = setup({ answers: true });
+    runner.emit('task-completed', { id: 't1' }, { stdout: 'A'.repeat(5000) + 'END', stderr: '' });
+    const answer = lines.find((l) => l.event === 'task-answer');
+    assert.equal(String(answer?.text).length, 4000);
+    assert.equal(answer?.truncated, true);
+  });
+
+  it('is off unless asked for, so a hand-run `moag run` prints what it always did', () => {
+    const { runner, lines } = setup();
+    runner.emit('task-completed', { id: 't1' }, { stdout: 'hello', stderr: '' });
+    assert.equal(lines.some((l) => l.event === 'task-answer'), false);
+  });
+
+  it('says nothing for an empty reply, and nothing at all if redaction fails', async () => {
+    const empty = setup({ answers: true });
+    empty.runner.emit('task-completed', { id: 't1' }, { stdout: '  \n', stderr: '' });
+    assert.equal(empty.lines.some((l) => l.event === 'task-answer'), false);
+    const broken = setup({ answers: true, makeRedactor: () => { throw new Error('no redactor'); } });
+    broken.runner.emit('task-completed', { id: 't1' }, { stdout: 'hello', stderr: '' });
+    assert.equal(broken.lines.some((l) => l.event === 'task-answer'), false);
   });
 });

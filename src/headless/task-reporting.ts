@@ -7,7 +7,12 @@
 //                         tasks that reached task-started and settled
 //                         Completed or Failed;
 //   - `task-error-tail` — the redacted last 2000 characters of a failed task's
-//                         output, mirroring the hosted run worker's line.
+//                         output, mirroring the hosted run worker's line;
+//   - `task-answer`     — the redacted first 4000 characters of a completed
+//                         task's written reply (what the engine said), so a
+//                         question asked in ONOSOO's chat has its answer there.
+//                         Never raw agent output while it runs (`task-output`
+//                         stays on the machine).
 //
 // The runner's task-settled hook only COLLECTS (it runs before the runner's
 // own emit); the lines are written from the task-completed / task-failed
@@ -21,6 +26,9 @@ import { readEnvFileSecrets, Redactor } from '../utils/redact';
 
 /** Characters of output a `task-error-tail` line carries, as in the run worker. */
 export const ERROR_TAIL_CHARS = 2000;
+
+/** Characters of a finished task's written reply a `task-answer` line carries (the start of it, not the end). */
+export const ANSWER_CHARS = 4000;
 
 /** A task-completed / task-failed listener as this module registers it. */
 export type ReportingListener = (task: { id: string }, result?: { stderr?: string; stdout?: string }) => void;
@@ -40,6 +48,11 @@ export interface TaskReportingOptions {
   makeRedactor: () => Redactor;
   /** Injected in tests. */
   collect?: typeof collectTaskChanges;
+  /**
+   * Also emit `task-answer`. Off by default: the hand-run `moag run` JSONL on stdout stays as documented. On for the
+   * runs ONOSOO starts and relays, where the reply is what the person in the chat is waiting for.
+   */
+  answers?: boolean;
 }
 
 /**
@@ -91,8 +104,19 @@ export function wireTaskReporting(runner: ReportingRunner, opts: TaskReportingOp
     opts.emit({ event: 'task-changes', ...payload });
   };
 
-  const onCompleted = (t: { id: string }): void => {
+  const onCompleted = (t: { id: string }, result?: { stderr?: string; stdout?: string }): void => {
     emitPending(t.id);
+    if (!opts.answers) { return; }
+    const raw = String(result?.stdout || '').trim();
+    if (!raw) { return; }
+    let text: string;
+    try {
+      // Redact the whole reply first, then cut: a slice could split a secret and hide it from the patterns.
+      text = opts.makeRedactor().redact(raw).text.slice(0, ANSWER_CHARS);
+    } catch {
+      return;
+    }
+    if (text.trim()) { opts.emit({ event: 'task-answer', id: t.id, text, truncated: raw.length > ANSWER_CHARS }); }
   };
 
   const onFailed = (t: { id: string }, result?: { stderr?: string; stdout?: string }): void => {

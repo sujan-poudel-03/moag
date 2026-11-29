@@ -272,6 +272,7 @@ export function createHostRunRelay(d: HostRunRelayDeps): HostRunRelay {
       emit: rec,
       makeRedactor: () => buildRedactor(redactorExtra),
       collect: d.collect,
+      answers: true,
     });
     offCost = subscribeRunCostLines(rec, (l) => HOST_COST_LABELS.has(l));
     rec({

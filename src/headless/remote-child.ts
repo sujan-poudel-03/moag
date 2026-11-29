@@ -742,7 +742,7 @@ export async function remoteChildMain(): Promise<number> {
     wireTaskReporting: (runner, cwd) => {
       const { wireTaskReporting, reportingSecretValues } = require('./task-reporting');
       const { createRedactor } = require('../utils/redact');
-      return wireTaskReporting(runner, { cwd, emit: write, makeRedactor: () => createRedactor(reportingSecretValues(cwd, process.env)) });
+      return wireTaskReporting(runner, { cwd, emit: write, answers: true, makeRedactor: () => createRedactor(reportingSecretValues(cwd, process.env)) });
     },
     runAfterWiring: (args, ctx, plan, planPath, events, extra) => cli.runAfterWiring(args, ctx, plan, planPath, events, extra),
     buildPromptPlan: (goal, engine) => cli.buildPromptPlan(goal, engine),
