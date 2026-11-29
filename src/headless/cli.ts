@@ -1557,6 +1557,8 @@ function createDaemonRemoteHost(
     audit: new RemoteAudit(cfg.stateDir),
     runs,
     branchPrefix,
+    // revert-version and publish (protocol v1.3): real git and gh, isolated worktrees under MOAG's own state dir.
+    versionDeps: require('./remote-versions').realVersionDeps(path.join(cfg.stateDir, 'remote', 'versions')),
     engineEnv,
     newRunId: () => randomUUID(),
     projectDefaultEngine: (p: any) => { try { return readDefaultEngine(p.path) ?? null; } catch { return null; } },

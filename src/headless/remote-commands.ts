@@ -45,12 +45,16 @@ export interface StartRunPayload {
   continue_branch?: string;
 }
 export interface RunPayload { run_id: string; task_id?: string }
+export interface RevertVersionPayload { project_id: string; to_branch: string; from_branch: string }
+export interface PublishPayload { project_id: string; branch: string; confirm: true }
 
 export type ValidPayload =
   | { kind: 'start-run'; payload: StartRunPayload }
   | { kind: 'stop'; payload: RunPayload }
   | { kind: 'retry'; payload: RunPayload }
-  | { kind: 'approve' | 'skip'; payload: Required<RunPayload> };
+  | { kind: 'approve' | 'skip'; payload: Required<RunPayload> }
+  | { kind: 'revert-version'; payload: RevertVersionPayload }
+  | { kind: 'publish'; payload: PublishPayload };
 
 const optStr = (v: unknown): v is string | undefined => v === undefined || v === null || typeof v === 'string';
 
@@ -89,6 +93,19 @@ export function validatePayload(kind: string, payload: unknown): { ok: true; val
       if (typeof p.budget_usd === 'number') { value.budget_usd = p.budget_usd; }
       if (typeof p.continue_branch === 'string' && p.continue_branch) { value.continue_branch = p.continue_branch; }
       return { ok: true, value: { kind: 'start-run', payload: value } };
+    }
+    case 'revert-version': {
+      if (typeof p.project_id !== 'string' || p.project_id.length === 0) { return bad('The command does not name a project.'); }
+      if (typeof p.to_branch !== 'string' || typeof p.from_branch !== 'string' || !p.to_branch || !p.from_branch) {
+        return bad('Going back needs the version to go back to and the version it starts from.');
+      }
+      return { ok: true, value: { kind, payload: { project_id: p.project_id, to_branch: p.to_branch, from_branch: p.from_branch } } };
+    }
+    case 'publish': {
+      if (typeof p.project_id !== 'string' || p.project_id.length === 0) { return bad('The command does not name a project.'); }
+      if (typeof p.branch !== 'string' || !p.branch) { return bad('Publishing needs the branch to publish.'); }
+      if (p.confirm !== true) { return bad('Publishing needs to be confirmed. Nothing was merged.'); }
+      return { ok: true, value: { kind, payload: { project_id: p.project_id, branch: p.branch, confirm: true } } };
     }
     default:
       return bad(`MOAG does not handle "${String(kind).slice(0, 40)}" commands.`);

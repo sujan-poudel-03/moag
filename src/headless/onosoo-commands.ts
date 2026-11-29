@@ -33,7 +33,10 @@ import {
   BUSY, checkGateDecision, checkRetry, checkStartRun, checkStop, NO_DAILY_BUDGET, prepareGateDecision, prepareRetry, REMOTE_START_OFF,
   StartRunPayload, usd, validatePayload,
 } from './remote-commands';
+import type { ValidPayload } from './remote-commands';
 import type { ProbeOutcome } from './remote-isolation';
+import { publishVersion, revertVersion } from './remote-versions';
+import type { VersionDeps, VersionOutcome } from './remote-versions';
 import { isolationRefusal, ISOLATION_RECHECK_MS, LOCAL_MODE_WARNING } from './remote-isolation';
 import type { RemoteLedger } from './remote-ledger';
 import type { LockOutcome } from './remote-lock';
@@ -134,6 +137,11 @@ export interface CommandHostOptions {
    * scrub (keyPassesScrub). Absent: no key is ever sent in the capabilities.
    */
   keyPasses?(key: string, projectPath: string): boolean;
+  /**
+   * Git and `gh` for the version commands (protocol v1.3: revert-version, publish). Absent: this host cannot run
+   * them, and says so by not listing them in its capabilities.
+   */
+  versionDeps?: VersionDeps;
 }
 
 const realTimers: HostTimers = {
@@ -397,6 +405,10 @@ export class CommandHost {
 
   private capabilities(projects: ApprovedProjects, iso: Isolation | null): Capabilities {
     const ok = iso?.ok === true;
+    // Version commands (v1.3): revert-version whenever git can run; publish only when a project opts in, locally.
+    const commands = this.o.versionDeps
+      ? ['revert-version', ...(projects.projects.some((p) => p.publish === 'merge') ? ['publish'] : [])]
+      : [];
     return {
       mode: projects.mode === 'local' ? 'local' : 'isolated',
       // Only what this machine would actually accept: switched on, isolated (or local, by choice), and budgeted.
@@ -413,6 +425,7 @@ export class CommandHost {
       ...(ok && Object.keys((iso as { engineIssues: Record<string, string> }).engineIssues).length > 0
         ? { engine_issues: { ...(iso as { engineIssues: Record<string, string> }).engineIssues } }
         : {}),
+      ...(commands.length > 0 ? { commands } : {}),
     };
   }
 
@@ -523,6 +536,11 @@ export class CommandHost {
       return;
     }
 
+    if (value.kind === 'revert-version' || value.kind === 'publish') {
+      await this.versionCommand(cmd.id, value, projects);
+      return;
+    }
+
     // Everything else starts a run: claim the one slot before any await.
     if (this.slotClaimed || this.stopped) { await this.reject(cmd.id, value.kind, BUSY); return; }
     this.slotClaimed = true;
@@ -538,6 +556,34 @@ export class CommandHost {
     } finally {
       if (!handedOff) { this.slotClaimed = false; }
     }
+  }
+
+  /**
+   * revert-version and publish: no engine and no budget, but they use the single remote slot so they never overlap a
+   * run (or each other). Every refusal is a `rejected` result; a git or GitHub problem is `failed`.
+   */
+  private async versionCommand(
+    id: string, value: Extract<ValidPayload, { kind: 'revert-version' | 'publish' }>, projects: ApprovedProjects,
+  ): Promise<void> {
+    const kind = value.kind;
+    const deps = this.o.versionDeps;
+    if (!deps) { await this.reject(id, kind, 'This PC cannot run version commands.'); return; }
+    const project = projects.projects.find((x) => x.id === value.payload.project_id);
+    if (!project) { await this.reject(id, kind, `Project "${String(value.payload.project_id).slice(0, 64)}" is not on this PC's approved list.`); return; }
+    if (this.slotClaimed || this.stopped) { await this.reject(id, kind, BUSY); return; }
+    this.slotClaimed = true;
+    let out: VersionOutcome;
+    try {
+      out = value.kind === 'revert-version'
+        ? await revertVersion({ project, branchPrefix: this.o.branchPrefix, toBranch: value.payload.to_branch, fromBranch: value.payload.from_branch, commandId: id }, deps)
+        : await publishVersion({ project, branchPrefix: this.o.branchPrefix, branch: value.payload.branch }, deps);
+    } catch (err) {
+      out = { status: 'failed', message: `MOAG could not finish this: ${err instanceof Error ? err.message : String(err)}` };
+    } finally {
+      this.slotClaimed = false;
+    }
+    if (out.status === 'rejected') { await this.reject(id, kind, out.message); return; }
+    await this.finalize(id, kind, { status: out.status, message: out.message, ...(out.data ? { data: out.data } : {}) });
   }
 
   private async startRunCommand(id: string, payload: StartRunPayload, projects: ApprovedProjects, iso: Isolation, isoReason: string | null): Promise<boolean> {
