@@ -409,7 +409,7 @@ export class CommandHost {
     const ok = iso?.ok === true;
     // Version commands (v1.3): revert-version whenever git can run; publish only when a project opts in, locally.
     const commands = this.o.versionDeps
-      ? ['revert-version', 'plan-mode', ...(projects.projects.some((p) => p.publish === 'merge') ? ['publish'] : [])]
+      ? ['revert-version', 'plan-mode', 'retry-hint', ...(projects.projects.some((p) => p.publish === 'merge') ? ['publish'] : [])]
       : [];
     return {
       mode: projects.mode === 'local' ? 'local' : 'isolated',
@@ -606,7 +606,7 @@ export class CommandHost {
   }
 
   private async resumeCommand(
-    id: string, kind: 'approve' | 'skip' | 'retry', payload: { run_id: string; task_id?: string },
+    id: string, kind: 'approve' | 'skip' | 'retry', payload: { run_id: string; task_id?: string; hint?: string },
     projects: ApprovedProjects, iso: Isolation, isoReason: string | null,
   ): Promise<boolean> {
     const l = this.lookup(payload.run_id);
@@ -628,7 +628,7 @@ export class CommandHost {
     const loaded = this.o.runs.load(parent.runId);
     if (!loaded) { await this.reject(id, kind, 'This run\'s record could not be read.'); return false; }
     const plan: Plan = loaded.plan;
-    if (kind === 'retry') { prepareRetry(plan, payload.task_id); }
+    if (kind === 'retry') { prepareRetry(plan, payload.task_id, payload.hint); }
     else { prepareGateDecision(plan, payload.task_id as string, kind); }
     // The snapshot lives in a file: re-validate it like a freshly generated plan. A goal-only
     // run (planKind 'goal') never had a ship gate and does not get one now.

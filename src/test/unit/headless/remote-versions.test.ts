@@ -436,10 +436,10 @@ describe('CommandHost and the version commands (fakes: git is real only where a 
   it('capabilities list revert-version and plan-mode, and publish only for a machine that opted in', async () => {
     const a = host();
     await a.h.tick();
-    assert.deepEqual(a.control.caps[0].commands, ['revert-version', 'plan-mode']);
+    assert.deepEqual(a.control.caps[0].commands, ['revert-version', 'plan-mode', 'retry-hint']);
     a.set([proj(repo, { publish: 'merge' })]);
     await a.h.tick();
-    assert.deepEqual(a.control.caps[1].commands, ['revert-version', 'plan-mode', 'publish']);
+    assert.deepEqual(a.control.caps[1].commands, ['revert-version', 'plan-mode', 'retry-hint', 'publish']);
     assert.ok(!JSON.stringify(a.control.caps).includes('"merge"'), 'the setting itself is never reported');
     assert.ok(!JSON.stringify(a.control.caps).includes(repo.project));
     // Unchanged capabilities are not resent.

@@ -77,3 +77,43 @@ describe('plan first: the run', () => {
     assert.deepEqual(f.calls.slice(2), [['reset', '--hard', SHA], ['clean', '-fd']]);
   });
 });
+
+import { createEmptyPlan, createTask } from '../../../models/plan';
+import { TaskStatus } from '../../../models/types';
+import { prepareRetry } from '../../../headless/remote-commands';
+
+describe('retry with a hint', () => {
+  it('accepts a trimmed hint on a retry only, within 1000 characters', () => {
+    const ok = validatePayload('retry', { run_id: 'r1', hint: '  use the other API  ' });
+    assert.ok(ok.ok && ok.value.kind === 'retry' && ok.value.payload.hint === 'use the other API');
+    assert.equal(validatePayload('retry', { run_id: 'r1', hint: 'x'.repeat(1001) }).ok, false);
+    assert.equal(validatePayload('retry', { run_id: 'r1', hint: 5 }).ok, false);
+    assert.equal(validatePayload('stop', { run_id: 'r1', hint: 'no' }).ok, false);
+    const none = validatePayload('retry', { run_id: 'r1', hint: '   ' });
+    assert.ok(none.ok && !('hint' in (none.value.payload as object)));
+  });
+
+  it('gives the hint to the retried task only, not to a task that merely runs again after it', () => {
+    const plan = createEmptyPlan('p');
+    const a = createTask('A', 'Do A');
+    const b = createTask('B', 'Do B');
+    b.dependsOn = [a.id];
+    plan.playlists[0].tasks = [a, b];
+    a.status = TaskStatus.Failed;
+    b.status = TaskStatus.Blocked;
+    const reset = prepareRetry(plan, a.id, 'use the other API');
+    assert.ok(reset.includes(a.id));
+    assert.ok(a.prompt.startsWith('Do A'));
+    assert.ok(a.prompt.includes('A hint from the person who asked for this run:\nuse the other API'));
+    assert.equal(b.prompt, 'Do B');
+  });
+
+  it('a retry without a hint leaves the prompt as it was', () => {
+    const plan = createEmptyPlan('p');
+    const a = createTask('A', 'Do A');
+    plan.playlists[0].tasks = [a];
+    a.status = TaskStatus.Failed;
+    prepareRetry(plan, a.id);
+    assert.equal(a.prompt, 'Do A');
+  });
+});
