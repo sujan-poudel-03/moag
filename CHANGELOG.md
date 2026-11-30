@@ -8,6 +8,8 @@ GitHub release notes (see docs/RELEASING.md). Compare links are at the end.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-11-30
+
 ### Upgrade notes
 
 - **`agentTaskPlayer.parallelPlaylists` is now `agentTaskPlayer.parallelStages`**, so the Settings editor shows **Parallel Stages**. Nothing to do: a value set under the old name is still used while the new one is unset, and VS Code marks the old one as deprecated. The headless CLI's config file reads both names the same way.
@@ -566,7 +568,8 @@ _No separate commit: this work shipped in 66dd50c together with 0.5.0 and 0.6.0.
 - Configurable autoplay delay
 - `.agent-plan.json` file format with auto-load on workspace open
 
-[Unreleased]: https://github.com/sujan-poudel-03/moag/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/sujan-poudel-03/moag/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/sujan-poudel-03/moag/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/sujan-poudel-03/moag/compare/234da82...v0.11.0
 [0.10.0]: https://github.com/sujan-poudel-03/moag/compare/2fec84a...234da82
 [0.9.15]: https://github.com/sujan-poudel-03/moag/compare/0abf8fd...2fec84a
