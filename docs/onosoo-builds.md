@@ -382,6 +382,50 @@ Cloudflare. All steps are in [host-agent.md](host-agent.md). In short:
 
 Only images from **public** registries can be used: previews never get your Docker logins.
 
+## Builder features on your own PC (protocol v1.3)
+
+With the daemon running in local mode (`"mode": "local"` in `projects.json`), ONOSOO's Dev thread
+can also take screenshots with a message and show a live preview of the branch. The daemon lists
+`attachments` and `local-preview` in the `commands` of its capabilities when it takes them
+(local mode only), and ONOSOO shows a control only when the machine reported it. A machine in the
+isolated mode reports neither and refuses the commands.
+
+### Attached images
+
+Up to 5 screenshots (png, jpeg, webp or gif, at most 5 MB each) can go with a message. The daemon
+downloads them before the run starts, only from the ONOSOO it is paired with, into
+`<state dir>/local-runner/.moag-remote/attachments/<run id>/` (never your project or the run's
+worktree), and adds their paths to the goal so the engine looks at them. If one cannot be
+downloaded, the run is refused with the reason instead of starting without it. The folder is removed
+when the run ends, and anything left by a crashed daemon is removed at the next start.
+
+### Local preview
+
+**Preview** runs the project's dev server on this PC and ONOSOO shows it in a frame at
+`http://localhost:<port>/`. MOAG keeps one preview copy per project (a git worktree under
+`<state dir>/local-runner/previews/`, never your folder), checks out the branch's latest commit,
+installs dependencies when the lock file changed, and starts the dev server. A run on that branch
+that finishes moves the copy to its new commit, so the page reloads by itself. A small proxy in
+front of the dev server (on 127.0.0.1 only) passes HTTP and hot reload through and adds one script
+to HTML pages, so you can pick an element in the preview and ONOSOO puts it in the message box.
+The running previews are reported to ONOSOO as `local_previews` in the capabilities (project,
+branch, port, status, a short message, time).
+
+`preview-start` and `preview-stop` take no run slot and no budget, are logged like every other
+command, and are refused for a project that is not on the approved list.
+
+By default MOAG runs `npm ci` (or `npm install` without a `package-lock.json`) and then
+`npm run dev -- --port {port}` with `PORT` set. Set your own per project in `projects.json`:
+
+```json
+{ "id": "shop", "name": "Shop", "path": "C:\\code\\shop",
+  "preview": { "command": "pnpm dev --port {port} --strictPort", "install": "pnpm install --frozen-lockfile" } }
+```
+
+`{port}` is replaced by the port MOAG picked. Both commands run through the shell in the preview
+copy, as you. A dev server that does not answer within 5 minutes is reported as failed with the last
+lines of its output. Previews stop when the daemon stops.
+
 ## Troubleshooting
 
 | What you see | Likely cause | What to do |

@@ -39,8 +39,8 @@ describe('ONOSOO control — poll', () => {
     assert.deepEqual(await control.poll(), []);
     assert.equal(calls[0].url, 'https://xyz.supabase.co/functions/v1/builds/commands/poll');
     assert.equal(calls[0].headers.Authorization, `Bearer ${KEY}`);
-    assert.deepEqual(calls[0].body, { kinds: ['stop', 'retry', 'approve', 'skip', 'start-run', 'revert-version', 'publish'] });
-    assert.deepEqual([...DAEMON_COMMAND_KINDS], ['stop', 'retry', 'approve', 'skip', 'start-run', 'revert-version', 'publish']);
+    assert.deepEqual(calls[0].body, { kinds: ['stop', 'retry', 'approve', 'skip', 'start-run', 'revert-version', 'publish', 'preview-start', 'preview-stop'] });
+    assert.deepEqual([...DAEMON_COMMAND_KINDS], ['stop', 'retry', 'approve', 'skip', 'start-run', 'revert-version', 'publish', 'preview-start', 'preview-stop']);
   });
 
   it('a base URL with a path keeps it', async () => {
