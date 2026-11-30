@@ -12,8 +12,13 @@ GitHub release notes (see docs/RELEASING.md). Compare links are at the end.
 
 - **`agentTaskPlayer.parallelPlaylists` is now `agentTaskPlayer.parallelStages`**, so the Settings editor shows **Parallel Stages**. Nothing to do: a value set under the old name is still used while the new one is unset, and VS Code marks the old one as deprecated. The headless CLI's config file reads both names the same way.
 
+### Added
+
+- **ONOSOO can ask this PC to go back to an earlier version, and to publish a branch (protocol 1.3).** `revert-version` makes a new `moag/revert-…` branch that undoes the later commits in a separate worktree, pushes it and opens a draft pull request; it uses no AI engine and never touches your checkout, and a conflict leaves nothing behind. `publish` merges a branch's pull request into its base, but only for a project whose `projects.json` entry says `"publish": "merge"` (off by default, not switchable from the web). The daemon lists what it can run in its capabilities, and results can now carry the branch, base, pull request link and whether it merged. See docs/onosoo-remote.md.
+
 ### Fixed
 
+- **ONOSOO no longer says "no AI engine" on a machine that has one.** The daemon's engine check ran before MOAG had loaded its engines, so every engine read as missing, with no reason given. It loads them first now, and Claude Code, Codex, Gemini and Ollama are reported when they are installed and signed in.
 - **"No test stage" now points at a control that exists.** The sidebar hint said to right-click a stage, but no stage row has that menu. **MOAG: Toggle Test Phase** is now in the Command Palette, asks which stage when the plan has more than one, and the hint names it.
 
 ## [0.11.0] - 2026-11-26

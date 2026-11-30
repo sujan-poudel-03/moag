@@ -29,6 +29,12 @@ export interface ApprovedProject {
   delivery?: 'off' | 'branch' | 'draft-pr';
   /** The branch a delivered pull request targets; the repository default when absent. */
   prBase?: string;
+  /**
+   * Opt-in, read only from this local file: `"merge"` lets ONOSOO's `publish` command merge a MOAG branch's pull
+   * request into `prBase`. Absent means off. It is never reported to ONOSOO as a setting (only `publish` appearing
+   * in the capabilities' `commands` shows it).
+   */
+  publish?: 'merge';
 }
 
 export type ProjectsMode = 'local' | 'isolated';
@@ -212,6 +218,12 @@ export function loadApprovedProjects(stateDir: string, opts: LoadApprovedProject
         if (entry.delivery === 'off' || entry.delivery === 'branch' || entry.delivery === 'draft-pr') { delivery = entry.delivery; }
         else { errors.push(`${label}: delivery must be "off", "branch" or "draft-pr" (got ${JSON.stringify(entry.delivery)}); delivery stays off.`); }
       }
+      // Publishing is opt-in and fails closed: only the exact string "merge" turns it on.
+      let publish: 'merge' | undefined;
+      if (entry.publish !== undefined && entry.publish !== 'off') {
+        if (entry.publish === 'merge') { publish = 'merge'; }
+        else { errors.push(`${label}: publish must be "merge" or left out (got ${JSON.stringify(entry.publish)}); publishing stays off.`); }
+      }
       let prBase: string | undefined;
       if (entry.pr_base !== undefined) {
         if (typeof entry.pr_base === 'string' && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/.test(entry.pr_base) && !entry.pr_base.includes('..')) { prBase = entry.pr_base; }
@@ -226,7 +238,7 @@ export function loadApprovedProjects(stateDir: string, opts: LoadApprovedProject
         return;
       }
 
-      accepted.push({ project: { id, name: name.slice(0, MAX_NAME), kinds, path: real, ...(delivery !== 'off' ? { delivery } : {}), ...(prBase ? { prBase } : {}) }, cmp, label });
+      accepted.push({ project: { id, name: name.slice(0, MAX_NAME), kinds, path: real, ...(delivery !== 'off' ? { delivery } : {}), ...(prBase ? { prBase } : {}), ...(publish ? { publish } : {}) }, cmp, label });
     });
 
     // Overlapping repositories reject both: a run in one would touch the other.
