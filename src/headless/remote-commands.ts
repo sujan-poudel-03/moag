@@ -43,14 +43,22 @@ export interface StartRunPayload {
   engine?: string;
   budget_usd?: number;
   continue_branch?: string;
+  /** Protocol 1.3: "plan" asks for a written plan and no change. Absent means build. */
+  mode?: 'plan';
 }
-export interface RunPayload { run_id: string; task_id?: string }
+/** `hint` (protocol 1.3, retry only): a sentence from the person that the retried task is given with its prompt. */
+export interface RunPayload { run_id: string; task_id?: string; hint?: string }
+export const MAX_HINT_CHARS = 1000;
+export interface RevertVersionPayload { project_id: string; to_branch: string; from_branch: string }
+export interface PublishPayload { project_id: string; branch: string; confirm: true }
 
 export type ValidPayload =
   | { kind: 'start-run'; payload: StartRunPayload }
   | { kind: 'stop'; payload: RunPayload }
   | { kind: 'retry'; payload: RunPayload }
-  | { kind: 'approve' | 'skip'; payload: Required<RunPayload> };
+  | { kind: 'approve' | 'skip'; payload: Required<RunPayload> }
+  | { kind: 'revert-version'; payload: RevertVersionPayload }
+  | { kind: 'publish'; payload: PublishPayload };
 
 const optStr = (v: unknown): v is string | undefined => v === undefined || v === null || typeof v === 'string';
 
@@ -70,7 +78,16 @@ export function validatePayload(kind: string, payload: unknown): { ok: true; val
         return bad('The command names an invalid task.');
       }
       if (needsTask && typeof p.task_id !== 'string') { return bad(`${kind === 'approve' ? 'Approve' : 'Skip'} needs the ship-gate task.`); }
-      const value: RunPayload = { run_id: p.run_id, ...(typeof p.task_id === 'string' ? { task_id: p.task_id } : {}) };
+      if (p.hint !== undefined && p.hint !== null && p.hint !== '') {
+        if (kind !== 'retry') { return bad('Only a retry can take a hint.'); }
+        if (typeof p.hint !== 'string' || p.hint.trim().length > MAX_HINT_CHARS) { return bad(`The hint must be text of at most ${MAX_HINT_CHARS} characters.`); }
+      }
+      const hint = typeof p.hint === 'string' ? p.hint.trim() : '';
+      const value: RunPayload = {
+        run_id: p.run_id,
+        ...(typeof p.task_id === 'string' ? { task_id: p.task_id } : {}),
+        ...(hint ? { hint } : {}),
+      };
       return { ok: true, value: { kind, payload: value } as ValidPayload };
     }
     case 'start-run': {
@@ -81,7 +98,14 @@ export function validatePayload(kind: string, payload: unknown): { ok: true; val
       if (p.budget_usd !== undefined && p.budget_usd !== null && typeof p.budget_usd !== 'number') {
         return bad('The run\'s budget must be a number of dollars.');
       }
+      if (p.mode !== undefined && p.mode !== null && p.mode !== '' && p.mode !== 'build' && p.mode !== 'plan') {
+        return bad('The run\'s mode must be plan or build.');
+      }
+      if (p.mode === 'plan' && typeof p.prd === 'string' && p.prd.trim()) {
+        return bad('Plan first works on a typed request, not on a PRD note.');
+      }
       const value: StartRunPayload = { project_id: p.project_id };
+      if (p.mode === 'plan') { value.mode = 'plan'; }
       if (typeof p.goal === 'string' && p.goal.trim()) { value.goal = p.goal; }
       if (typeof p.prd === 'string' && p.prd.trim()) { value.prd = p.prd; }
       if (typeof p.prd_title === 'string') { value.prd_title = p.prd_title.slice(0, 200); }
@@ -89,6 +113,19 @@ export function validatePayload(kind: string, payload: unknown): { ok: true; val
       if (typeof p.budget_usd === 'number') { value.budget_usd = p.budget_usd; }
       if (typeof p.continue_branch === 'string' && p.continue_branch) { value.continue_branch = p.continue_branch; }
       return { ok: true, value: { kind: 'start-run', payload: value } };
+    }
+    case 'revert-version': {
+      if (typeof p.project_id !== 'string' || p.project_id.length === 0) { return bad('The command does not name a project.'); }
+      if (typeof p.to_branch !== 'string' || typeof p.from_branch !== 'string' || !p.to_branch || !p.from_branch) {
+        return bad('Going back needs the version to go back to and the version it starts from.');
+      }
+      return { ok: true, value: { kind, payload: { project_id: p.project_id, to_branch: p.to_branch, from_branch: p.from_branch } } };
+    }
+    case 'publish': {
+      if (typeof p.project_id !== 'string' || p.project_id.length === 0) { return bad('The command does not name a project.'); }
+      if (typeof p.branch !== 'string' || !p.branch) { return bad('Publishing needs the branch to publish.'); }
+      if (p.confirm !== true) { return bad('Publishing needs to be confirmed. Nothing was merged.'); }
+      return { ok: true, value: { kind, payload: { project_id: p.project_id, branch: p.branch, confirm: true } } };
     }
     default:
       return bad(`MOAG does not handle "${String(kind).slice(0, 40)}" commands.`);
@@ -251,14 +288,19 @@ function dependents(plan: Plan, seeds: Set<string>): Set<string> {
  * Pending, and so does every transitive dependent the failure left Failed, Blocked or
  * Skipped. Returns the ids reset. Mutates `plan`.
  */
-export function prepareRetry(plan: Plan, taskId?: string): string[] {
+export function prepareRetry(plan: Plan, taskId?: string, hint?: string): string[] {
   const all = plan.playlists.flatMap((pl) => pl.tasks);
   const targets = taskId !== undefined
     ? all.filter((t) => t.id === taskId && RETRYABLE.has(t.status))
     : all.filter((t) => t.status === TaskStatus.Failed);
   const seeds = new Set(targets.map((t) => t.id));
   const reset: string[] = [];
-  for (const t of targets) { t.status = TaskStatus.Pending; reset.push(t.id); }
+  for (const t of targets) {
+    t.status = TaskStatus.Pending;
+    reset.push(t.id);
+    // The hint goes to the tasks being retried, not to the ones that merely run again after them.
+    if (hint) { t.prompt = `${t.prompt}\n\nA hint from the person who asked for this run:\n${hint}`; }
+  }
   const down = dependents(plan, seeds);
   for (const t of all) {
     if (down.has(t.id) && RETRYABLE.has(t.status)) { t.status = TaskStatus.Pending; reset.push(t.id); }

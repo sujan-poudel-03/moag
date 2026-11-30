@@ -3,7 +3,7 @@
 // The daemon's side of PROTOCOL.md §2 (commands) and the capabilities part of §1:
 //
 //   POST builds/commands/poll         { kinds: [...] }          → { commands: [...] }
-//   POST builds/commands/<id>/result  { status, message, run_id? }
+//   POST builds/commands/<id>/result  { status, message, run_id?, data? }
 //   POST builds/events                { protocol: 1, device_id, moag_version, events: [], capabilities }
 //
 // Polling counts as liveness, so this client NEVER sends a `heartbeat` field — only a
@@ -21,7 +21,7 @@ import {
 } from './onosoo-relay';
 
 /** The command kinds the MOAG daemon handles (the host agent asks for its own). */
-export const DAEMON_COMMAND_KINDS = ['stop', 'retry', 'approve', 'skip', 'start-run'] as const;
+export const DAEMON_COMMAND_KINDS = ['stop', 'retry', 'approve', 'skip', 'start-run', 'revert-version', 'publish'] as const;
 
 const COMMAND_ID_RE = /^[A-Za-z0-9-]{1,64}$/;
 
@@ -32,10 +32,32 @@ export type PolledCommand =
 
 export type CommandStatus = 'running' | 'succeeded' | 'failed' | 'rejected';
 
+/** The only extra fields a result may carry (protocol v1.3). Nothing else is ever sent. */
+export interface ResultData {
+  branch?: string;
+  base?: string;
+  /** https only. */
+  pr_url?: string;
+  merged?: boolean;
+}
+
 export interface CommandResult {
   status: CommandStatus;
   message: string;
   run_id?: string;
+  data?: ResultData;
+}
+
+/** Keep only the known, well-shaped fields of a result's data; undefined when nothing is left. */
+export function sanitizeResultData(d: unknown): ResultData | undefined {
+  if (!d || typeof d !== 'object' || Array.isArray(d)) { return undefined; }
+  const o = d as Record<string, unknown>;
+  const out: ResultData = {};
+  if (typeof o.branch === 'string' && o.branch.length > 0) { out.branch = o.branch.slice(0, 200); }
+  if (typeof o.base === 'string' && o.base.length > 0) { out.base = o.base.slice(0, 200); }
+  if (typeof o.pr_url === 'string' && /^https:\/\/\S{1,500}$/.test(o.pr_url)) { out.pr_url = o.pr_url; }
+  if (typeof o.merged === 'boolean') { out.merged = o.merged; }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 /** What a result post came to: delivered; final already (409); gone (404/400); try later; key revoked. */
@@ -52,6 +74,8 @@ export interface Capabilities {
   engines: string[];
   /** engine id → why an installed engine cannot be used (not signed in). Only present when there is one. */
   engine_issues?: Record<string, string>;
+  /** Command kinds this daemon can run beyond the base five (protocol v1.3): `revert-version`, and `publish` only when a project opts in. */
+  commands?: string[];
 }
 
 export interface OnosooControlOptions {
@@ -221,6 +245,8 @@ export class OnosooControl {
     if (!COMMAND_ID_RE.test(id)) { return 'drop'; }
     const body: Record<string, unknown> = { status: result.status, message: String(result.message ?? '').slice(0, 2000) };
     if (typeof result.run_id === 'string' && result.run_id.length > 0) { body.run_id = result.run_id; }
+    const data = sanitizeResultData(result.data);
+    if (data) { body.data = data; }
     const res = await this.post(`commands/${id}/result`, body);
     if (!res) { this.transient('network', 'ONOSOO commands: the server could not be reached; retrying.'); return 'retry'; }
     if (res.status === 401 || res.status === 403) { this.revoke(); return 'revoked'; }

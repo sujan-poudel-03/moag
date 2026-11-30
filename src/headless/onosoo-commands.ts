@@ -33,7 +33,10 @@ import {
   BUSY, checkGateDecision, checkRetry, checkStartRun, checkStop, NO_DAILY_BUDGET, prepareGateDecision, prepareRetry, REMOTE_START_OFF,
   StartRunPayload, usd, validatePayload,
 } from './remote-commands';
+import type { ValidPayload } from './remote-commands';
 import type { ProbeOutcome } from './remote-isolation';
+import { publishVersion, revertVersion } from './remote-versions';
+import type { VersionDeps, VersionOutcome } from './remote-versions';
 import { isolationRefusal, ISOLATION_RECHECK_MS, LOCAL_MODE_WARNING } from './remote-isolation';
 import type { RemoteLedger } from './remote-ledger';
 import type { LockOutcome } from './remote-lock';
@@ -134,6 +137,11 @@ export interface CommandHostOptions {
    * scrub (keyPassesScrub). Absent: no key is ever sent in the capabilities.
    */
   keyPasses?(key: string, projectPath: string): boolean;
+  /**
+   * Git and `gh` for the version commands (protocol v1.3: revert-version, publish). Absent: this host cannot run
+   * them, and says so by not listing them in its capabilities.
+   */
+  versionDeps?: VersionDeps;
 }
 
 const realTimers: HostTimers = {
@@ -158,6 +166,8 @@ interface LaunchRequest {
   expectedTip?: string;
   /** How the plan is (or was) made: a goal-only plan never gets a ship gate. */
   planKind: 'goal' | 'prd';
+  /** Plan first: the run writes a plan and changes nothing. */
+  mode?: 'plan';
   /** Start a fresh branch from this commit (a parent run whose branch never reached the project). */
   startSha?: string;
   parentRunId?: string;
@@ -397,6 +407,10 @@ export class CommandHost {
 
   private capabilities(projects: ApprovedProjects, iso: Isolation | null): Capabilities {
     const ok = iso?.ok === true;
+    // Version commands (v1.3): revert-version whenever git can run; publish only when a project opts in, locally.
+    const commands = this.o.versionDeps
+      ? ['revert-version', 'plan-mode', 'retry-hint', ...(projects.projects.some((p) => p.publish === 'merge') ? ['publish'] : [])]
+      : [];
     return {
       mode: projects.mode === 'local' ? 'local' : 'isolated',
       // Only what this machine would actually accept: switched on, isolated (or local, by choice), and budgeted.
@@ -413,6 +427,7 @@ export class CommandHost {
       ...(ok && Object.keys((iso as { engineIssues: Record<string, string> }).engineIssues).length > 0
         ? { engine_issues: { ...(iso as { engineIssues: Record<string, string> }).engineIssues } }
         : {}),
+      ...(commands.length > 0 ? { commands } : {}),
     };
   }
 
@@ -523,6 +538,11 @@ export class CommandHost {
       return;
     }
 
+    if (value.kind === 'revert-version' || value.kind === 'publish') {
+      await this.versionCommand(cmd.id, value, projects);
+      return;
+    }
+
     // Everything else starts a run: claim the one slot before any await.
     if (this.slotClaimed || this.stopped) { await this.reject(cmd.id, value.kind, BUSY); return; }
     this.slotClaimed = true;
@@ -540,6 +560,34 @@ export class CommandHost {
     }
   }
 
+  /**
+   * revert-version and publish: no engine and no budget, but they use the single remote slot so they never overlap a
+   * run (or each other). Every refusal is a `rejected` result; a git or GitHub problem is `failed`.
+   */
+  private async versionCommand(
+    id: string, value: Extract<ValidPayload, { kind: 'revert-version' | 'publish' }>, projects: ApprovedProjects,
+  ): Promise<void> {
+    const kind = value.kind;
+    const deps = this.o.versionDeps;
+    if (!deps) { await this.reject(id, kind, 'This PC cannot run version commands.'); return; }
+    const project = projects.projects.find((x) => x.id === value.payload.project_id);
+    if (!project) { await this.reject(id, kind, `Project "${String(value.payload.project_id).slice(0, 64)}" is not on this PC's approved list.`); return; }
+    if (this.slotClaimed || this.stopped) { await this.reject(id, kind, BUSY); return; }
+    this.slotClaimed = true;
+    let out: VersionOutcome;
+    try {
+      out = value.kind === 'revert-version'
+        ? await revertVersion({ project, branchPrefix: this.o.branchPrefix, toBranch: value.payload.to_branch, fromBranch: value.payload.from_branch, commandId: id }, deps)
+        : await publishVersion({ project, branchPrefix: this.o.branchPrefix, branch: value.payload.branch }, deps);
+    } catch (err) {
+      out = { status: 'failed', message: `MOAG could not finish this: ${err instanceof Error ? err.message : String(err)}` };
+    } finally {
+      this.slotClaimed = false;
+    }
+    if (out.status === 'rejected') { await this.reject(id, kind, out.message); return; }
+    await this.finalize(id, kind, { status: out.status, message: out.message, ...(out.data ? { data: out.data } : {}) });
+  }
+
   private async startRunCommand(id: string, payload: StartRunPayload, projects: ApprovedProjects, iso: Isolation, isoReason: string | null): Promise<boolean> {
     const remaining = projects.dailyBudgetUsd === null ? 0 : this.o.ledger.remaining(projects.dailyBudgetUsd);
     const project = projects.projects.find((x) => x.id === payload.project_id);
@@ -553,11 +601,12 @@ export class CommandHost {
       project: decision.project, engine: decision.engine, allotment: decision.allotment,
       goal: payload.goal, prd: payload.prd, continueBranch: payload.continue_branch, projects, iso,
       planKind: payload.prd ? 'prd' : 'goal',
+      ...(payload.mode === 'plan' ? { mode: 'plan' as const } : {}),
     });
   }
 
   private async resumeCommand(
-    id: string, kind: 'approve' | 'skip' | 'retry', payload: { run_id: string; task_id?: string },
+    id: string, kind: 'approve' | 'skip' | 'retry', payload: { run_id: string; task_id?: string; hint?: string },
     projects: ApprovedProjects, iso: Isolation, isoReason: string | null,
   ): Promise<boolean> {
     const l = this.lookup(payload.run_id);
@@ -579,7 +628,7 @@ export class CommandHost {
     const loaded = this.o.runs.load(parent.runId);
     if (!loaded) { await this.reject(id, kind, 'This run\'s record could not be read.'); return false; }
     const plan: Plan = loaded.plan;
-    if (kind === 'retry') { prepareRetry(plan, payload.task_id); }
+    if (kind === 'retry') { prepareRetry(plan, payload.task_id, payload.hint); }
     else { prepareGateDecision(plan, payload.task_id as string, kind); }
     // The snapshot lives in a file: re-validate it like a freshly generated plan. A goal-only
     // run (planKind 'goal') never had a ship gate and does not get one now.
@@ -669,6 +718,7 @@ export class CommandHost {
     const specLine = JSON.stringify({
       op: 'run', runId, projectId: r.project.id, branch, branchPrefix: this.o.branchPrefix, baseSha: inbound.baseSha, startSha: inbound.startSha,
       engine: r.engine, engines, allotment: r.allotment, bundleBytes: inbound.bundle.length, engineEnv: this.o.engineEnv, planKind: r.planKind,
+      ...(r.mode === 'plan' ? { mode: 'plan' } : {}),
       ...(r.resumeFromMirrorBranch ? { resumeFromMirrorBranch: r.resumeFromMirrorBranch } : {}),
       ...(r.expectedTip ? { expectedTip: r.expectedTip } : {}),
       ...(r.projects.mode === 'local' && this.o.localRoot ? { localRoot: this.o.localRoot } : {}),

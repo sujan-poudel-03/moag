@@ -124,6 +124,7 @@ Next to the device key, in `~/.config/moag/` (or `$XDG_CONFIG_HOME/moag/`):
 | `projects[].kinds` | Optional tags ONOSOO shows (e.g. `web`, `api`). |
 | `projects[].delivery` | What to do with a finished run's branch: `"off"` (default), `"branch"` (push it) or `"draft-pr"` (push it and open a draft pull request). See [Delivering the branch](#delivering-the-branch). Anything else leaves it off. |
 | `projects[].pr_base` | The branch a delivered pull request targets, such as `dev`. The repository's default branch when absent. |
+| `projects[].publish` | Opt-in, off by default: `"merge"` lets ONOSOO's **Publish** command merge a `moag/…` branch's pull request into `pr_base`. See [Version commands](#version-commands-go-back-and-publish). Anything else leaves it off. |
 
 A project is rejected (with a message on the daemon's stderr) if its path is missing, is not a git
 top level, overlaps another project's path, or overlaps MOAG's own state directory. ONOSOO only ever
@@ -166,6 +167,32 @@ ONOSOO is told the result with the events `moag run --pr` already sends: `pr-cre
 request link) or `pr-skipped` with a reason (`unsafe-branch`, `no-branch`, `no-remote`, `push-failed`,
 `gh-missing`, `no-commits`, `failed`). A skipped delivery never fails the run. What it did is on the run's record
 (`remote/runs/<run>.json`, field `delivery`).
+
+### Version commands: go back and publish
+
+Two commands about a project's versions (protocol 1.3). Neither uses an AI engine or any budget, and neither runs
+while a remote run is active on this PC. Everything ONOSOO asks is checked again here, against this PC's own
+`projects.json` and repository.
+
+- **Go back** (`revert-version`) makes a new branch `moag/revert-<id>` that undoes the commits after an earlier
+  `moag/…` version, in a separate git worktree under the state directory (your checkout is never touched), pushes it
+  (explicit refspec, never forced) and opens a **draft** pull request against `pr_base`. It needs `delivery` to be
+  `"branch"` or `"draft-pr"`, a clean working tree, both branches on this PC under the `moag/` prefix, and the earlier
+  one to be an ancestor of the later one. If the undo conflicts with later changes it stops, removes everything it made
+  and says which files ("Going back conflicts with later changes in …. Nothing was changed."). Nothing is rewritten or
+  deleted.
+- **Publish** (`publish`) merges the branch's open pull request (`gh pr merge --merge`, after `gh pr ready` if it is a
+  draft) into the base it already targets. It only runs when this PC's `projects.json` says
+  `"publish": "merge"` for the project — nobody can switch it on from ONOSOO — and `pr_base` is set and equals the pull
+  request's base. It never uses `--admin` or `--auto`, so the repository's required checks decide; if GitHub refuses,
+  the reason is passed through and nothing is merged. It never deletes a branch.
+
+```json
+{ "id": "onosoo", "name": "ONOSOO", "path": "/home/me/code/onosoo", "delivery": "draft-pr", "pr_base": "dev", "publish": "merge" }
+```
+
+The daemon tells ONOSOO which of these it can run in the capabilities' `commands` list (`revert-version` always;
+`publish` only when some project opts in). Both need `gh auth login` for the daemon's account.
 
 A remote run is stopped after **4 hours** at most; ONOSOO shows *"Stopped: the run exceeded the
 4-hour limit for remote runs."* on the run.
