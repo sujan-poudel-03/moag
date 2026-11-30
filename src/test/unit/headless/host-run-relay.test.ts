@@ -258,10 +258,13 @@ describe('host-run-relay', function () {
     await waitFor(() => h.rec.sent().some((e) => e.type === 'run-finished'));
 
     const cliSent = cliRec.sent();
-    const hostSent = h.rec.sent().filter((e) => e.type !== 'state');
+    const hostAll = h.rec.sent().filter((e) => e.type !== 'state');
     const expected = ['run-meta', 'run-started', 'task-started', 'task-completed', 'cost', 'task-failed', 'task-error-tail', 'run-finished'];
     assert.deepEqual(cliSent.map((e) => e.type), expected);
-    assert.deepEqual(hostSent.map((e) => e.type), expected);
+    // The one intended difference: a panel run also sends the finished task's written reply
+    // (task-answer); a hand-run `moag run` does not. Everything else matches.
+    assert.deepEqual(hostAll.map((e) => e.type), [...expected.slice(0, 4), 'task-answer', ...expected.slice(4)]);
+    const hostSent = hostAll.filter((e) => e.type !== 'task-answer');
     for (let i = 0; i < expected.length; i++) {
       assert.deepEqual(Object.keys(hostSent[i].data).sort(), Object.keys(cliSent[i].data).sort(), expected[i]);
     }
