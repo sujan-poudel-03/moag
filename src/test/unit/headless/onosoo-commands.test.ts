@@ -98,6 +98,9 @@ function harness(opts: {
   keyPasses?: CommandHostOptions['keyPasses'] | null;
   /** Reasons the probe gives for installed engines that cannot be used. */
   engineIssues?: Record<string, string>;
+  /** Replaces the passing probe. */
+  probe?: CommandHostOptions['probe'];
+  now?: () => Date;
 } = {}) {
   const exports: Array<Record<string, unknown>> = [];
   const stateDir = opts.stateDir ?? tmp();
@@ -110,7 +113,8 @@ function harness(opts: {
     stateDir,
     loadProjects: () => current,
     platform: opts.platform ?? 'linux',
-    probe: async () => ({ ok: true, uid: 1001, engines: ['claude', 'ollama'], mirrors: {}, ...(opts.engineIssues ? { engineIssues: opts.engineIssues } : {}) }),
+    probe: opts.probe ?? (async () => ({ ok: true, uid: 1001, engines: ['claude', 'ollama'], mirrors: {}, ...(opts.engineIssues ? { engineIssues: opts.engineIssues } : {}) })),
+    ...(opts.now ? { now: opts.now } : {}),
     supervisorFactory: (req) => { const s = new FakeSupervisor(req, opts.behaviour ?? 'starts'); sups.push(s); return s; },
     exportBundle: async (_p, o) => {
       exports.push({ ...o });
@@ -956,6 +960,46 @@ describe('ONOSOO command host — local mode', () => {
     await h.host.tick();
     assert.deepEqual(h.control.caps[0], { mode: 'local', remote_start: true, projects: [{ id: 'web', name: 'Web app', kinds: ['node'], delivery: 'off' }], engines: ['claude', 'ollama'], daily_budget_usd: 20 });
     assert.ok(!JSON.stringify(h.control.caps).includes(PROJECT_PATH));
+  });
+
+  it('a failed machine check is tried again after 30 seconds, not 10 minutes, and says why in the output', async () => {
+    let t = Date.parse('2026-11-30T10:00:00Z');
+    let fail = true;
+    let probes = 0;
+    const out: string[] = [];
+    const h = harness({
+      platform: 'win32',
+      now: () => new Date(t),
+      stderr: (s) => { out.push(s); },
+      probe: async () => {
+        probes++;
+        return fail ? { ok: false, reason: 'The probe did not answer within 15 seconds.' } : { ok: true, uid: 1001, engines: ['claude'], mirrors: {} };
+      },
+    });
+    h.setProjects(local());
+    await h.host.tick();
+    assert.equal(h.control.caps.at(-1)!.remote_start, false);
+    assert.ok(out.some((s) => s.includes('remote start is off until the machine check passes: The probe did not answer within 15 seconds.')));
+    // Still failing, same reason: checked again, said once.
+    t += 31_000;
+    await h.host.tick();
+    assert.equal(probes, 2);
+    assert.equal(out.filter((s) => s.includes('remote start is off')).length, 1);
+    // Within 30 seconds the failure is reused.
+    t += 10_000;
+    await h.host.tick();
+    assert.equal(probes, 2);
+    // It passes: remote start back on, and said so.
+    fail = false;
+    t += 21_000;
+    await h.host.tick();
+    assert.equal(probes, 3);
+    assert.equal(h.control.caps.at(-1)!.remote_start, true);
+    assert.ok(out.some((s) => s.includes('passes again')));
+    // A passing check is held for 10 minutes.
+    t += 5 * 60_000;
+    await h.host.tick();
+    assert.equal(probes, 3);
   });
 
   it('starts a run on Windows in local mode', async () => {

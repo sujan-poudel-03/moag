@@ -17,6 +17,12 @@ import * as path from 'path';
 export const PROBE_TIMEOUT_MS = 15_000;
 /** How often isolation is checked again while the daemon runs. */
 export const ISOLATION_RECHECK_MS = 10 * 60_000;
+/**
+ * How soon a check that failed is tried again. A failure is often passing (a probe that ran past its
+ * limit on a busy PC, an engine still starting), and until the next check the machine tells ONOSOO it
+ * takes no runs, so it is not held for the full ISOLATION_RECHECK_MS.
+ */
+export const ISOLATION_FAILED_RECHECK_MS = 30_000;
 
 /** Environment variables an engine needs, copied into the job spec (never the device key). */
 export const ENGINE_ENV_KEYS = [

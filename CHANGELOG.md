@@ -15,6 +15,7 @@ GitHub release notes (see docs/RELEASING.md). Compare links are at the end.
 ### Fixed
 
 - **ONOSOO no longer says "no AI engine" on a machine that has one.** The daemon's engine check ran before MOAG had loaded its engines, so every engine read as missing, with no reason given. It loads them first now, and Claude Code, Codex, Gemini and Ollama are reported when they are installed and signed in.
+- **A machine no longer stops taking ONOSOO messages for 10 minutes after one failed check.** When the daemon's machine check failed once, for example a check that ran past its time limit while the PC was busy starting up, it told ONOSOO "remote start off" and kept that answer for 10 minutes, without saying why. ONOSOO showed "No machine has approved this project" meanwhile. A failed check is now tried again after 30 seconds, and the daemon's output says why it failed and when it passes again. A passing check is still held for 10 minutes.
 - **"No test stage" now points at a control that exists.** The sidebar hint said to right-click a stage, but no stage row has that menu. **MOAG: Toggle Test Phase** is now in the Command Palette, asks which stage when the plan has more than one, and the hint names it.
 
 ## [0.11.0] - 2026-11-26

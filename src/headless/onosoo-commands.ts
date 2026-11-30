@@ -34,7 +34,7 @@ import {
   StartRunPayload, usd, validatePayload,
 } from './remote-commands';
 import type { ProbeOutcome } from './remote-isolation';
-import { isolationRefusal, ISOLATION_RECHECK_MS, LOCAL_MODE_WARNING } from './remote-isolation';
+import { isolationRefusal, ISOLATION_FAILED_RECHECK_MS, ISOLATION_RECHECK_MS, LOCAL_MODE_WARNING } from './remote-isolation';
 import type { RemoteLedger } from './remote-ledger';
 import type { LockOutcome } from './remote-lock';
 import { IDENTITY_WAIT_MS, PROJECT_KEY_MAX } from './project-identity';
@@ -178,6 +178,8 @@ export class CommandHost {
   private isolation: Isolation | null = null;
   private isolationAt = 0;
   private isolationMode: 'local' | 'isolated' | null = null;
+  /** The reason of the last failed check already written to the output; null while it passes. */
+  private isolationNoted: string | null = null;
   private warnedLocal = false;
   private active: SupervisorLike | null = null;
   /** Claimed synchronously by a start, before any await; released on failure or exit. */
@@ -354,12 +356,31 @@ export class CommandHost {
     const t = this.now().getTime();
     // A switch between modes is never answered from the other mode's cached check.
     if (mode !== this.isolationMode) { force = true; this.isolationMode = mode; }
-    if (!force && this.isolation && t - this.isolationAt < ISOLATION_RECHECK_MS) { return this.isolation; }
+    // A passing check holds for ISOLATION_RECHECK_MS; a failing one only briefly, since it turns remote start off.
+    const holdMs = this.isolation?.ok ? ISOLATION_RECHECK_MS : ISOLATION_FAILED_RECHECK_MS;
+    if (!force && this.isolation && t - this.isolationAt < holdMs) { return this.isolation; }
     let out: ProbeOutcome;
     try { out = await this.o.probe(projects); } catch (err) { out = { ok: false, reason: `The isolation check failed: ${err instanceof Error ? err.message : String(err)}` }; }
     this.isolation = out.ok ? { ok: true, engines: out.engines, engineIssues: out.engineIssues ?? {}, mirrors: out.mirrors } : { ok: false, reason: out.reason };
     this.isolationAt = t;
+    this.noteIsolation(this.isolation);
     return this.isolation;
+  }
+
+  /**
+   * Say in the daemon's output when the check fails (once per reason) and when it passes again. Without
+   * this a failed check is silent: ONOSOO only sees remote start off, and nobody can tell why.
+   */
+  private noteIsolation(iso: Isolation): void {
+    if (!iso.ok) {
+      if (iso.reason !== this.isolationNoted) {
+        this.note(`ONOSOO: remote start is off until the machine check passes: ${iso.reason} Checking again in ${ISOLATION_FAILED_RECHECK_MS / 1000} seconds.`);
+      }
+      this.isolationNoted = iso.reason;
+    } else if (this.isolationNoted !== null) {
+      this.note('ONOSOO: the machine check passes again; remote start is back on.');
+      this.isolationNoted = null;
+    }
   }
 
   /** Start (never await) a lookup of every approved folder's identity; a fresh one costs nothing. */
