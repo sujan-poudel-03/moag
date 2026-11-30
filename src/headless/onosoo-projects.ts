@@ -35,7 +35,17 @@ export interface ApprovedProject {
    * in the capabilities' `commands` shows it).
    */
   publish?: 'merge';
+  /**
+   * Local preview (protocol v1.3): `command` starts the dev server (`{port}` is replaced by the port
+   * MOAG picked; default `npm run dev -- --port {port}`), `install` installs dependencies (default
+   * `npm ci` with a package-lock.json, else `npm install`). Both run through the shell, in MOAG's
+   * preview checkout of the project, as this PC's user. Never sent to ONOSOO.
+   */
+  preview?: { command?: string; install?: string };
 }
+
+/** Longest preview command accepted from projects.json. */
+export const MAX_PREVIEW_COMMAND = 500;
 
 export type ProjectsMode = 'local' | 'isolated';
 
@@ -224,6 +234,21 @@ export function loadApprovedProjects(stateDir: string, opts: LoadApprovedProject
         if (entry.publish === 'merge') { publish = 'merge'; }
         else { errors.push(`${label}: publish must be "merge" or left out (got ${JSON.stringify(entry.publish)}); publishing stays off.`); }
       }
+      // Preview commands fail closed one by one: a bad one is ignored (the default is used), with a note.
+      let preview: { command?: string; install?: string } | undefined;
+      if (entry.preview !== undefined) {
+        if (!entry.preview || typeof entry.preview !== 'object' || Array.isArray(entry.preview)) {
+          errors.push(`${label}: preview must be an object like { "command": "npm run dev -- --port {port}" }; the defaults are used.`);
+        } else {
+          const pv = entry.preview as Record<string, unknown>;
+          for (const f of ['command', 'install'] as const) {
+            const v = pv[f];
+            if (v === undefined) { continue; }
+            if (typeof v === 'string' && v.trim() && v.length <= MAX_PREVIEW_COMMAND && !/[\r\n\0]/.test(v)) { preview = { ...preview, [f]: v.trim() }; }
+            else { errors.push(`${label}: preview.${f} must be one line of text (at most ${MAX_PREVIEW_COMMAND} characters); the default is used.`); }
+          }
+        }
+      }
       let prBase: string | undefined;
       if (entry.pr_base !== undefined) {
         if (typeof entry.pr_base === 'string' && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/.test(entry.pr_base) && !entry.pr_base.includes('..')) { prBase = entry.pr_base; }
@@ -238,7 +263,7 @@ export function loadApprovedProjects(stateDir: string, opts: LoadApprovedProject
         return;
       }
 
-      accepted.push({ project: { id, name: name.slice(0, MAX_NAME), kinds, path: real, ...(delivery !== 'off' ? { delivery } : {}), ...(prBase ? { prBase } : {}), ...(publish ? { publish } : {}) }, cmp, label });
+      accepted.push({ project: { id, name: name.slice(0, MAX_NAME), kinds, path: real, ...(delivery !== 'off' ? { delivery } : {}), ...(prBase ? { prBase } : {}), ...(publish ? { publish } : {}), ...(preview ? { preview } : {}) }, cmp, label });
     });
 
     // Overlapping repositories reject both: a run in one would touch the other.

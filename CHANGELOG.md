@@ -8,6 +8,11 @@ GitHub release notes (see docs/RELEASING.md). Compare links are at the end.
 
 ## [Unreleased]
 
+### Added
+
+- **Images with a message (Builds protocol v1.3).** A start-run can carry up to 5 screenshots. The daemon downloads them before the run starts (only from the paired ONOSOO, at most 5 MB each, png, jpeg, webp or gif), keeps them outside the project, tells the engine where they are, and removes them when the run ends. A download that fails refuses the run with the reason. Local mode only; reported as `attachments` in the machine's `commands`.
+- **Local preview.** `preview-start` / `preview-stop` run the project's dev server on this PC for ONOSOO's Preview tab: a preview copy of the branch under MOAG's state folder, dependencies installed when the lock file changed, `preview.command` / `preview.install` in `projects.json` (defaults `npm run dev -- --port {port}` and `npm ci`), a proxy on 127.0.0.1 that passes hot reload through and adds an element picker to HTML pages, and the preview follows each finished run on its branch. Local mode only; reported as `local-preview` in `commands`, with the running previews in `local_previews`. See "Builder features on your own PC" in `docs/onosoo-builds.md`.
+
 ## [0.12.0] - 2026-11-30
 
 ### Upgrade notes
