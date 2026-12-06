@@ -193,6 +193,8 @@ while a remote run is active on this PC. Everything ONOSOO asks is checked again
 
 The daemon tells ONOSOO which of these it can run in the capabilities' `commands` list (`revert-version` always;
 `publish` only when some project opts in). Both need `gh auth login` for the daemon's account.
+In local mode the list also carries `attachments` (images sent with a message) and `local-preview` (the
+`preview-start` / `preview-stop` commands); see [Builder features on your own PC](onosoo-builds.md#builder-features-on-your-own-pc-protocol-v13).
 
 A remote run is stopped after **4 hours** at most; ONOSOO shows *"Stopped: the run exceeded the
 4-hour limit for remote runs."* on the run.

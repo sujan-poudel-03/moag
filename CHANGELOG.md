@@ -8,6 +8,17 @@ GitHub release notes (see docs/RELEASING.md). Compare links are at the end.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-06
+
+### Upgrade notes
+
+- **Local preview and images need local mode.** A machine reports `attachments` and `local-preview` only with `"mode": "local"` in `projects.json`. To use a preview, add a `preview` section (`command`, optional `install`) to the project's entry. Nothing to do otherwise.
+
+### Added
+
+- **Images with a message (Builds protocol v1.3).** A start-run can carry up to 5 screenshots. The daemon downloads them before the run starts (only from the paired ONOSOO, at most 5 MB each, png, jpeg, webp or gif), keeps them outside the project, tells the engine where they are, and removes them when the run ends. A download that fails refuses the run with the reason. Local mode only; reported as `attachments` in the machine's `commands`.
+- **Local preview.** `preview-start` / `preview-stop` run the project's dev server on this PC for ONOSOO's Preview tab: a preview copy of the branch under MOAG's state folder, dependencies installed when the lock file changed, `preview.command` / `preview.install` in `projects.json` (defaults `npm run dev -- --port {port}` and `npm ci`), a proxy on 127.0.0.1 that passes hot reload through and adds an element picker to HTML pages, and the preview follows each finished run on its branch. Local mode only; reported as `local-preview` in `commands`, with the running previews in `local_previews`. See "Builder features on your own PC" in `docs/onosoo-builds.md`.
+
 ## [0.12.0] - 2026-11-30
 
 ### Upgrade notes
@@ -568,7 +579,8 @@ _No separate commit: this work shipped in 66dd50c together with 0.5.0 and 0.6.0.
 - Configurable autoplay delay
 - `.agent-plan.json` file format with auto-load on workspace open
 
-[Unreleased]: https://github.com/sujan-poudel-03/moag/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/sujan-poudel-03/moag/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/sujan-poudel-03/moag/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/sujan-poudel-03/moag/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/sujan-poudel-03/moag/compare/234da82...v0.11.0
 [0.10.0]: https://github.com/sujan-poudel-03/moag/compare/2fec84a...234da82

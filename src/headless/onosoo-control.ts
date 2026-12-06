@@ -21,7 +21,7 @@ import {
 } from './onosoo-relay';
 
 /** The command kinds the MOAG daemon handles (the host agent asks for its own). */
-export const DAEMON_COMMAND_KINDS = ['stop', 'retry', 'approve', 'skip', 'start-run', 'revert-version', 'publish'] as const;
+export const DAEMON_COMMAND_KINDS = ['stop', 'retry', 'approve', 'skip', 'start-run', 'revert-version', 'publish', 'preview-start', 'preview-stop'] as const;
 
 const COMMAND_ID_RE = /^[A-Za-z0-9-]{1,64}$/;
 
@@ -76,6 +76,8 @@ export interface Capabilities {
   engine_issues?: Record<string, string>;
   /** Command kinds this daemon can run beyond the base five (protocol v1.3): `revert-version`, and `publish` only when a project opts in. */
   commands?: string[];
+  /** Protocol v1.3: the dev servers MOAG runs on this PC (up to 20). Only sent when the daemon runs local previews. */
+  local_previews?: Array<{ project_id: string; branch: string; port: number; status: 'starting' | 'running' | 'stopped' | 'failed'; message: string; at: string }>;
 }
 
 export interface OnosooControlOptions {
