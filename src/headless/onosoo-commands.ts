@@ -24,8 +24,11 @@
 import { createEmptyPlan, dehydratePlan } from '../models/plan';
 import type { Plan, PlanFile } from '../models/types';
 import { branchNameFor } from '../runner/git-delivery';
+import type { LocalPreviewReport } from './local-preview';
 import type { Capabilities, CommandResult, PolledCommand, ResultOutcome } from './onosoo-control';
 import type { ApprovedProject, ApprovedProjects } from './onosoo-projects';
+import type { AttachmentRef, FetchedAttachments } from './remote-attachments';
+import { attachmentGoalNote } from './remote-attachments';
 import type { RemoteAudit } from './remote-audit';
 import type { InboundBundle } from './remote-branch';
 import { reviewRemotePlan, transformGeneratedPlan } from './remote-child';
@@ -142,7 +145,28 @@ export interface CommandHostOptions {
    * them, and says so by not listing them in its capabilities.
    */
   versionDeps?: VersionDeps;
+
+  // ─── Protocol v1.3 builder commands: each is reported (in `commands`) only when wired in and the PC is in local mode ───
+
+  /** `attachments` (local mode): download a start-run's images before launch; remove them after. */
+  attachments?: {
+    fetch(runId: string, list: readonly AttachmentRef[]): Promise<FetchedAttachments | { ok: false; reason: string }>;
+    remove(runId: string): void;
+    /** Boot: remove whatever an earlier daemon left. */
+    sweep?(): void;
+  };
+  /** `local-preview` (local mode): the project's dev server on this PC (local-preview.ts). */
+  previews?: {
+    start(project: ApprovedProject, branch: string): Promise<LocalPreviewReport>;
+    stop(projectId: string): Promise<boolean>;
+    branchUpdated(project: ApprovedProject, branch: string): Promise<void>;
+    stopAll(): Promise<void>;
+    reports(): LocalPreviewReport[];
+  };
 }
+
+/** How long close() waits for the previews to stop. */
+export const PREVIEW_STOP_WAIT_MS = 15_000;
 
 const realTimers: HostTimers = {
   setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
@@ -177,6 +201,12 @@ interface LaunchRequest {
   onLaunched?(): void;
   /** Called when that run ended without ever starting: undo what onLaunched did. */
   onNotStarted?(): void;
+  /** Use this run id (a start-run with attachments picked it to name their folder). */
+  runId?: string;
+  /** Added to the goal the child plans from (the attachments' paths); never to the record's title. */
+  goalNote?: string;
+  /** Called once the launched run has exited (whether or not it started). */
+  onEnded?(): void;
 }
 
 export class CommandHost {
@@ -203,6 +233,8 @@ export class CommandHost {
   private closing: Promise<void> | null = null;
   /** The last scrub verdict per project folder, so a key is checked once, not every tick. */
   private readonly keyChecks = new Map<string, { key: string; ok: boolean }>();
+  /** Background command work (previews), so close() can wait for it. */
+  private readonly background = new Set<Promise<unknown>>();
 
   constructor(opts: CommandHostOptions) {
     this.o = opts;
@@ -268,6 +300,8 @@ export class CommandHost {
       try { await this.o.closeInterruptedRuns?.(interrupted); } catch { /* best effort */ }
     }
     try { this.o.runs.prune(); } catch { /* best effort */ }
+    // No run is live at boot: any attachments on disk belong to runs that are over.
+    try { this.o.attachments?.sweep?.(); } catch { /* best effort */ }
     try { await this.o.drainLeftoverSpool?.(); } catch { /* best effort */ }
     const projects = this.o.loadProjects();
     // Local mode has no runner account to sweep.
@@ -338,12 +372,15 @@ export class CommandHost {
     try {
       // A boot that rejected must not make close() reject or keep the lock held.
       await this.booting?.catch(() => undefined);
+      // Previews first (they hold ports and dev servers, and stop quickly), so the last capabilities show them stopped.
+      if (this.o.previews) { await this.bounded(this.o.previews.stopAll(), PREVIEW_STOP_WAIT_MS); }
       if (!this.o.control.revoked) {
         const projects = this.o.loadProjects();
         await this.bounded(this.o.control.sendCapabilities({ ...this.capabilities(projects, this.isolation), remote_start: false }), HOST_CLOSE_DEADLINE_MS);
       }
       const active = this.active;
       if (active) { await this.bounded(active.stop(), RUN_STOP_WAIT_MS); }
+      if (this.background.size > 0) { await this.bounded(Promise.all([...this.background]), IMPORT_WAIT_MS); }
     } catch {
       // close() never rejects
     } finally {
@@ -405,12 +442,23 @@ export class CommandHost {
     }
   }
 
+  /** Attachments and previews need this PC (the child reads the images as this user; previews bind this PC's localhost). */
+  private takesAttachments(projects: ApprovedProjects): boolean { return !!this.o.attachments && projects.mode === 'local'; }
+  private runsPreviews(projects: ApprovedProjects): boolean { return !!this.o.previews && projects.mode === 'local'; }
+
   private capabilities(projects: ApprovedProjects, iso: Isolation | null): Capabilities {
     const ok = iso?.ok === true;
     // Version commands (v1.3): revert-version whenever git can run; publish only when a project opts in, locally.
-    const commands = this.o.versionDeps
-      ? ['revert-version', 'plan-mode', 'retry-hint', ...(projects.projects.some((p) => p.publish === 'merge') ? ['publish'] : [])]
-      : [];
+    // Builder commands (v1.3): attachments and local-preview, only in local mode and only when wired in.
+    const commands = [
+      ...(this.o.versionDeps
+        ? ['revert-version', 'plan-mode', 'retry-hint', ...(projects.projects.some((p) => p.publish === 'merge') ? ['publish'] : [])]
+        : []),
+      ...(this.takesAttachments(projects) ? ['attachments'] : []),
+      ...(this.runsPreviews(projects) ? ['local-preview'] : []),
+    ];
+    let previews: LocalPreviewReport[] = [];
+    if (this.runsPreviews(projects)) { try { previews = this.o.previews?.reports() ?? []; } catch { previews = []; } }
     return {
       mode: projects.mode === 'local' ? 'local' : 'isolated',
       // Only what this machine would actually accept: switched on, isolated (or local, by choice), and budgeted.
@@ -428,6 +476,7 @@ export class CommandHost {
         ? { engine_issues: { ...(iso as { engineIssues: Record<string, string> }).engineIssues } }
         : {}),
       ...(commands.length > 0 ? { commands } : {}),
+      ...(this.runsPreviews(projects) ? { local_previews: previews } : {}),
     };
   }
 
@@ -543,6 +592,9 @@ export class CommandHost {
       return;
     }
 
+    // v1.3 previews: they take no run slot, run no engine and spend nothing.
+    if (value.kind === 'preview-start' || value.kind === 'preview-stop') { await this.previewCommand(cmd.id, value, projects); return; }
+
     // Everything else starts a run: claim the one slot before any await.
     if (this.slotClaimed || this.stopped) { await this.reject(cmd.id, value.kind, BUSY); return; }
     this.slotClaimed = true;
@@ -588,6 +640,45 @@ export class CommandHost {
     await this.finalize(id, kind, { status: out.status, message: out.message, ...(out.data ? { data: out.data } : {}) });
   }
 
+  /** Run `work` without holding up polling; close() waits for it (bounded). Never rejects. */
+  private inBackground(id: string, kind: string, work: () => Promise<void>): void {
+    const p: Promise<void> = Promise.resolve().then(work).catch((err) => this.finalize(id, kind, {
+      status: 'failed', message: `MOAG could not handle this command: ${err instanceof Error ? err.message : String(err)}`,
+    })).catch(() => undefined).finally(() => { this.background.delete(p); });
+    this.background.add(p);
+  }
+
+  private async previewCommand(
+    id: string, value: Extract<ValidPayload, { kind: 'preview-start' | 'preview-stop' }>, projects: ApprovedProjects,
+  ): Promise<void> {
+    const kind = value.kind;
+    const previews = this.o.previews;
+    if (!previews) { await this.reject(id, kind, 'This PC does not run local previews.'); return; }
+    if (projects.mode !== 'local') {
+      await this.reject(id, kind, 'Local previews run only when this PC builds in local mode ("mode": "local" in projects.json). It builds in the isolated mode.');
+      return;
+    }
+    const project = projects.projects.find((x) => x.id === value.payload.project_id);
+    if (!project) { await this.reject(id, kind, `Project "${value.payload.project_id.slice(0, 64)}" is not on this PC's approved list.`); return; }
+    if (this.stopped) { await this.reject(id, kind, 'MOAG is shutting down.'); return; }
+    try { this.o.audit.appendOrThrow({ id, kind, phase: 'running', projectId: project.id }); } catch { /* the final entry still records it */ }
+    if (value.kind === 'preview-stop') {
+      this.inBackground(id, kind, async () => {
+        const was = await previews.stop(project.id);
+        await this.finalize(id, kind, { status: 'succeeded', message: was ? 'The preview was stopped.' : 'No preview was running for this project.' });
+      });
+      return;
+    }
+    const branch = value.payload.branch;
+    await this.finalize(id, kind, { status: 'running', message: 'Starting the preview on this PC.' });
+    this.inBackground(id, kind, async () => {
+      const report = await previews.start(project, branch);
+      await this.finalize(id, kind, report.status === 'running'
+        ? { status: 'succeeded', message: `The preview of ${branch} is running on this PC.` }
+        : { status: 'failed', message: report.message || 'The preview could not start.' });
+    });
+  }
+
   private async startRunCommand(id: string, payload: StartRunPayload, projects: ApprovedProjects, iso: Isolation, isoReason: string | null): Promise<boolean> {
     const remaining = projects.dailyBudgetUsd === null ? 0 : this.o.ledger.remaining(projects.dailyBudgetUsd);
     const project = projects.projects.find((x) => x.id === payload.project_id);
@@ -597,12 +688,36 @@ export class CommandHost {
       active: false, isolation: isoReason, branchPrefix: this.o.branchPrefix,
     });
     if ('reject' in decision) { await this.reject(id, 'start-run', decision.reject); return false; }
-    return this.launch(id, 'start-run', {
-      project: decision.project, engine: decision.engine, allotment: decision.allotment,
-      goal: payload.goal, prd: payload.prd, continueBranch: payload.continue_branch, projects, iso,
-      planKind: payload.prd ? 'prd' : 'goal',
-      ...(payload.mode === 'plan' ? { mode: 'plan' as const } : {}),
-    });
+    // Attached images are fetched before anything is reserved or started: a run never starts without them.
+    let runId: string | undefined;
+    let goalNote: string | undefined;
+    let attachmentsOf: string | null = null;
+    if (payload.attachments && payload.attachments.length > 0) {
+      if (!this.o.attachments || projects.mode !== 'local') {
+        await this.reject(id, 'start-run', 'This PC cannot take attached images (only a PC that builds in local mode can). Send the message without them.');
+        return false;
+      }
+      runId = this.o.newRunId();
+      const got = await this.o.attachments.fetch(runId, payload.attachments).catch((err: unknown) => ({ ok: false as const, reason: `The attached images could not be downloaded: ${err instanceof Error ? err.message : String(err)}` }));
+      if (!got.ok) { await this.reject(id, 'start-run', got.reason); return false; }
+      attachmentsOf = runId;
+      goalNote = attachmentGoalNote(got.files);
+    }
+    const removeAttachments = (): void => { if (attachmentsOf) { try { this.o.attachments?.remove(attachmentsOf); } catch { /* best effort */ } } };
+    let launched = false;
+    try {
+      launched = await this.launch(id, 'start-run', {
+        project: decision.project, engine: decision.engine, allotment: decision.allotment,
+        goal: payload.goal, prd: payload.prd, continueBranch: payload.continue_branch, projects, iso,
+        planKind: payload.prd ? 'prd' : 'goal',
+        ...(payload.mode === 'plan' ? { mode: 'plan' as const } : {}),
+        ...(runId ? { runId } : {}), ...(goalNote ? { goalNote } : {}),
+        onEnded: removeAttachments,
+      });
+    } finally {
+      if (!launched) { removeAttachments(); }
+    }
+    return launched;
   }
 
   private async resumeCommand(
@@ -683,7 +798,7 @@ export class CommandHost {
   /** Reserve, report running, bundle, record, spawn. Resolves true once the slot belongs to the run. */
   private async launch(id: string, kind: string, r: LaunchRequest): Promise<boolean> {
     const daily = r.projects.dailyBudgetUsd as number;
-    const runId = this.o.newRunId();
+    const runId = r.runId ?? this.o.newRunId();
     if (!this.o.ledger.reserve(runId, r.allotment, daily)) {
       const remaining = this.o.ledger.remaining(daily);
       await this.reject(id, kind, `This run asks for ${usd(r.allotment)} but only ${usd(remaining)} of today's ${usd(daily)} remote budget is left.`);
@@ -722,7 +837,8 @@ export class CommandHost {
       ...(r.resumeFromMirrorBranch ? { resumeFromMirrorBranch: r.resumeFromMirrorBranch } : {}),
       ...(r.expectedTip ? { expectedTip: r.expectedTip } : {}),
       ...(r.projects.mode === 'local' && this.o.localRoot ? { localRoot: this.o.localRoot } : {}),
-      ...(r.goal ? { goal: r.goal } : {}), ...(r.prd ? { prd: r.prd } : {}), ...(r.snapshot ? { snapshot: r.snapshot } : {}),
+      ...(r.goal || r.goalNote ? { goal: [r.goal, r.goalNote].filter(Boolean).join('\n\n') } : {}),
+      ...(r.prd ? { prd: r.prd } : {}), ...(r.snapshot ? { snapshot: r.snapshot } : {}),
     });
     let startedReported = false;
     const sup = this.o.supervisorFactory({
@@ -734,9 +850,14 @@ export class CommandHost {
       onExit: (exit) => {
         if (this.active === sup) { this.active = null; }
         this.slotClaimed = false;
+        try { r.onEnded?.(); } catch { /* best effort */ }
         if (!startedReported) {
           try { r.onNotStarted?.(); } catch { /* best effort */ }
           void this.finalize(id, kind, { status: 'failed', message: exit.failure ?? 'The run ended before it started.', run_id: runId });
+        }
+        // A preview on this branch follows the run's new tip (the page reloads by itself).
+        if (exit.record.outcome === 'finished' && !exit.record.importError && this.o.previews) {
+          try { void this.o.previews.branchUpdated(r.project, exit.record.branch).catch(() => undefined); } catch { /* never disturbs the run */ }
         }
       },
     });

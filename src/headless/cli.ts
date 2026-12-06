@@ -1447,6 +1447,16 @@ function createDaemonRemoteHost(
   const isLocal = (): boolean => loadApprovedProjects(cfg.stateDir).mode === 'local';
   // Local mode: mirrors, worktrees and run scratch live here (under MOAG's state dir), never in a runner's home.
   const localRoot = path.join(cfg.stateDir, iso.LOCAL_RUNNER_DIR);
+  // Protocol v1.3 builder commands (attachments, local preview).
+  const attachmentsMod = require('./remote-attachments');
+  const { PreviewManager } = require('./local-preview');
+  // Preview checkouts live under the local runner dir: the boot's permission tightening skips it,
+  // so node_modules/.bin keeps its execute bits.
+  const previews = new PreviewManager({
+    root: path.join(localRoot, 'previews'),
+    git: branch.spawnBranchGit,
+    redact: (projectPath: string, text: string) => redactorFor(projectPath).redact(text).text,
+  });
 
   return createCommandHost({
     control,
@@ -1559,6 +1569,13 @@ function createDaemonRemoteHost(
     branchPrefix,
     // revert-version and publish (protocol v1.3): real git and gh, isolated worktrees under MOAG's own state dir.
     versionDeps: require('./remote-versions').realVersionDeps(path.join(cfg.stateDir, 'remote', 'versions')),
+    // Images go beside the local runs (never in a project or a worktree); the child runs as this user and can read them.
+    attachments: {
+      fetch: (runId: string, list: any[]) => attachmentsMod.fetchRunAttachments(runId, list, { root: localRoot, pairedUrl: cfg.baseUrl }),
+      remove: (runId: string) => attachmentsMod.removeRunAttachments(localRoot, runId),
+      sweep: () => attachmentsMod.sweepAttachments(localRoot),
+    },
+    previews,
     engineEnv,
     newRunId: () => randomUUID(),
     projectDefaultEngine: (p: any) => { try { return readDefaultEngine(p.path) ?? null; } catch { return null; } },
