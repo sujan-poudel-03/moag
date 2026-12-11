@@ -7,6 +7,7 @@ import { getConfig } from '../core/host';
 import { EngineAdapter, EngineRunOptions } from './engine';
 import { EngineResult, EngineId } from '../models/types';
 import { probeCommand, runCli } from './base-cli';
+import { createClaudeStream } from './claude-stream';
 
 // Tools Claude Code CLI needs permission to use. Written to settings.local.json
 // before spawn so the CLI flag is not the only gate.
@@ -113,6 +114,15 @@ export class ClaudeAdapter implements EngineAdapter {
         }
       : undefined;
 
+    // Live events (set for runs the daemon supervises): the same JSON result and cost, but reported step by step.
+    const live = jsonMode && config.get<boolean>('liveEvents', false) && !hasFlag(extraArgs, '--output-format');
+    const stream = live ? createClaudeStream((text) => wrappedOnOutput?.(text, 'stdout')) : null;
+    const forward = stream
+      ? (text: string, from: 'stdout' | 'stderr') => {
+          if (from === 'stdout') { stream.push(text); } else { wrappedOnOutput?.(text, from); }
+        }
+      : wrappedOnOutput;
+
     let result: EngineResult;
     try {
       result = await runCli(
@@ -125,7 +135,8 @@ export class ClaudeAdapter implements EngineAdapter {
               args.push(autoApproveFlag);
             }
             if (jsonMode && !hasFlag(args, '--output-format')) {
-              args.push('--output-format', 'json');
+              args.push('--output-format', live ? 'stream-json' : 'json');
+              if (live) { args.push('--verbose'); }
             }
             if (typeof maxBudgetUsdPerCall === 'number' && Number.isFinite(maxBudgetUsdPerCall) && maxBudgetUsdPerCall > 0
               && !hasFlag(args, '--max-budget-usd')) {
@@ -135,12 +146,16 @@ export class ClaudeAdapter implements EngineAdapter {
           },
           useStdin: true,
         },
-        { ...options, onOutput: wrappedOnOutput },
-        wrappedOnOutput,
+        { ...options, onOutput: forward },
+        forward,
       );
     } finally {
       if (permState) { this._restorePermissions(permState); }
     }
+
+    // The result line is kept apart: a long run can push it past the output buffer's cap.
+    const resultLine = stream?.resultLine();
+    if (resultLine) { result.stdout = resultLine; }
 
     if (jsonMode) {
       // Never fall back to text scraping or a price table here: a JSON-mode

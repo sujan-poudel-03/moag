@@ -116,6 +116,19 @@ describe('remote supervisor — project identity in run-meta (protocol v1.2)', (
 });
 
 describe('remote supervisor', () => {
+  it('hands live output to this PC only, never to the relay', async () => {
+    const shown: string[] = [];
+    const s = setup({ onOutput: (text) => shown.push(text) });
+    s.sup.start();
+    s.child.line({ event: 'run-started', plan: 'Remote' });
+    s.child.line({ event: 'remote-output', text: '> Read src/a.ts' });
+    await tick();
+    s.child.exit(0);
+    await s.sup.exit;
+    assert.deepEqual(shown, ['> Read src/a.ts']);
+    assert.deepEqual(s.relayed.map((l) => l.event), ['run-started']);
+  });
+
   it('writes the spec then the bundle; relays every non-remote line under the run id; onStarted gets that id', async () => {
     const s = setup();
     s.sup.start();
