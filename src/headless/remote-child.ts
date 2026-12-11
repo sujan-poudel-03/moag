@@ -107,7 +107,11 @@ export interface RemoteRunSpec {
   expectedTip?: string;
 }
 
+/** Longest piece of live output one line carries, so it stays under the supervisor's line cap. */
+const LIVE_CHUNK_CHARS = 8000;
+
 /** What a resume says when the runner's copy of the parent's branch is gone or moved. */
+
 export function mirrorBranchGoneMessage(branch: string): string {
   return `This run's commits never reached the project on this PC and the runner's copy of branch ${branch} is gone; start a new run instead.`;
 }
@@ -268,6 +272,8 @@ export function buildExecConfig(engine: string, allotment: number, branchPrefix:
       taskTimeoutMs: REMOTE_TASK_TIMEOUT_MS,
       'engines.claude.autoApprove': true,
       'engines.codex.autoApprove': true,
+      // Claude reports each step as it happens, so the owner can watch the run (same result and cost).
+      'engines.claude.liveEvents': true,
     },
   };
 }
@@ -668,6 +674,11 @@ async function runRun(spec: RemoteRunSpec, deps: RemoteChildDeps): Promise<numbe
     const unwireReporting = deps.wireTaskReporting(runner, wt);
     const reportStatuses = (): void => deps.emit({ event: 'remote-statuses', statuses: statusesOf(plan) });
     runner.on('task-completed', reportStatuses);
+    // The agent's output as it arrives, for the daemon to show on this PC. A `remote-*` line is never relayed.
+    const reportOutput = (_task: unknown, chunk: unknown): void => {
+      if (typeof chunk === 'string' && chunk) { deps.emit({ event: 'remote-output', text: chunk.slice(0, LIVE_CHUNK_CHARS) }); }
+    };
+    runner.on('task-output', reportOutput);
     runner.on('task-failed', reportStatuses);
     let delivered = false;
     const onState = (s: string): void => { if (s === 'playing') { delivered = true; } };
@@ -679,6 +690,7 @@ async function runRun(spec: RemoteRunSpec, deps: RemoteChildDeps): Promise<numbe
     } finally {
       reportStatuses();
       runner.off?.('task-completed', reportStatuses);
+      runner.off?.('task-output', reportOutput);
       runner.off?.('task-failed', reportStatuses);
       runner.off?.('state-changed', onState);
       unwireReporting();

@@ -8,6 +8,10 @@ GitHub release notes (see docs/RELEASING.md). Compare links are at the end.
 
 ## [Unreleased]
 
+### Added
+
+- **Watch a run started from ONOSOO.** In local mode the daemon window now shows Claude's text and each tool call while the run works. The output stays on this PC; ONOSOO receives what it did before.
+
 ## [0.13.0] - 2026-12-06
 
 ### Upgrade notes
