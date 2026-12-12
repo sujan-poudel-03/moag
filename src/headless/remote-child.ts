@@ -38,6 +38,7 @@ import { buildPlanWorkerConfig, buildWorkerConfig } from '../shared/worker-confi
 import { addBranchWorktree } from '../runner/worktree';
 import { killProcess } from '../utils/process-kill';
 import { ENGINE_ENV_KEYS, REMOTE_EXCLUDED_ENGINES } from './remote-isolation';
+import { applyChecks, ChecksReport, prepareChecks, PreparedChecks, readChecksReport } from './remote-checks';
 
 // ─── Constants ───
 
@@ -96,6 +97,8 @@ export interface RemoteRunSpec {
   engines?: string[];
   /** How the original run's plan was made: a PRD plan gets ship gates, a goal-only plan does not. */
   planKind?: 'goal' | 'prd';
+  /** The project's own checks (projects.json), run on what the agent changed. */
+  checks?: string[];
   /** Plan first: the one task asks for a plan, and whatever the engine changed is discarded afterwards. */
   mode?: 'plan';
   /**
@@ -107,7 +110,11 @@ export interface RemoteRunSpec {
   expectedTip?: string;
 }
 
+/** Longest piece of live output one line carries, so it stays under the supervisor's line cap. */
+const LIVE_CHUNK_CHARS = 8000;
+
 /** What a resume says when the runner's copy of the parent's branch is gone or moved. */
+
 export function mirrorBranchGoneMessage(branch: string): string {
   return `This run's commits never reached the project on this PC and the runner's copy of branch ${branch} is gone; start a new run instead.`;
 }
@@ -169,6 +176,7 @@ export function parseSpec(line: string): RemoteChildSpec | null {
     ...(Array.isArray(o.engines) ? { engines: [...o.engines as string[]] } : {}),
     ...(o.planKind === 'goal' || o.planKind === 'prd' ? { planKind: o.planKind } : {}),
     ...(o.mode === 'plan' && !o.prd && !o.snapshot ? { mode: 'plan' as const } : {}),
+    ...(Array.isArray(o.checks) && o.checks.length > 0 && o.checks.every((c) => typeof c === 'string') ? { checks: [...o.checks as string[]] } : {}),
     ...(typeof o.resumeFromMirrorBranch === 'string' && BRANCH.test(o.resumeFromMirrorBranch) && !o.resumeFromMirrorBranch.includes('..')
       ? { resumeFromMirrorBranch: o.resumeFromMirrorBranch } : {}),
     ...(typeof o.expectedTip === 'string' && SHA.test(o.expectedTip) ? { expectedTip: o.expectedTip } : {}),
@@ -268,6 +276,8 @@ export function buildExecConfig(engine: string, allotment: number, branchPrefix:
       taskTimeoutMs: REMOTE_TASK_TIMEOUT_MS,
       'engines.claude.autoApprove': true,
       'engines.codex.autoApprove': true,
+      // Claude reports each step as it happens, so the owner can watch the run (same result and cost).
+      'engines.claude.liveEvents': true,
     },
   };
 }
@@ -362,6 +372,8 @@ export interface RemoteChildDeps {
     onRecord(fn: (e: { estimatedCostUsd: number; engineId: string }) => void): () => void;
     onUnreported(fn: (e: { engineId: string }) => void): () => void;
   };
+  /** Redacts secrets from what the checks printed; without it their output is not sent. */
+  redact?(cwd: string, text: string): string;
   /** The shim's __setWorkspaceRoot: also drops its cached config. */
   setWorkspaceRoot(root: string): void;
   /** Arm the after-stop watchdog (kill the tree and exit if the run does not settle). */
@@ -639,7 +651,12 @@ async function runRun(spec: RemoteRunSpec, deps: RemoteChildDeps): Promise<numbe
   try {
     // Exec config and environment, then the engine core rooted at the worktree.
     const execConfigPath = path.join(runDir, 'config.json');
-    fs.writeFileSync(execConfigPath, JSON.stringify(buildExecConfig(spec.engine, spec.allotment, spec.branchPrefix), null, 2), { mode: 0o600 });
+    const execConfig = buildExecConfig(spec.engine, spec.allotment, spec.branchPrefix);
+    const checks: PreparedChecks | null = spec.checks && spec.mode !== 'plan'
+      ? prepareChecks({ checks: spec.checks, runDir, baselineDir: path.join(home, 'baselines'), projectId: spec.projectId, startSha: startPoint })
+      : null;
+    if (checks) { execConfig.agentTaskPlayer.verifyTimeoutMs = checks.timeoutMs; }
+    fs.writeFileSync(execConfigPath, JSON.stringify(execConfig, null, 2), { mode: 0o600 });
     deps.env.MOAG_CONFIG_PATH = execConfigPath;
     prepareChildEnv(deps.env, spec.engineEnv);
     const args = deps.parseArgs(['run', '--cwd', wt]);
@@ -661,6 +678,7 @@ async function runRun(spec: RemoteRunSpec, deps: RemoteChildDeps): Promise<numbe
       deps.emit({ event: 'error', message: err instanceof Error ? err.message : String(err) });
       return 2;
     }
+    if (checks) { applyChecks(plan, checks.verifyCommand); }
     deps.emit({ event: 'remote-plan', plan: dehydratePlan(plan) });
     runner.setDeliveryBranch(spec.branch, { required: true });
 
@@ -668,6 +686,19 @@ async function runRun(spec: RemoteRunSpec, deps: RemoteChildDeps): Promise<numbe
     const unwireReporting = deps.wireTaskReporting(runner, wt);
     const reportStatuses = (): void => deps.emit({ event: 'remote-statuses', statuses: statusesOf(plan) });
     runner.on('task-completed', reportStatuses);
+    // Whether the change is verified, said as each task settles; a plan run changes nothing to check.
+    const reportChecks = (task: { id: string }): void => {
+      const report: ChecksReport | null = checks
+        ? readChecksReport(runDir, (text) => (deps.redact ? deps.redact(wt, text) : ''))
+        : { status: 'none', rounds: 0, checks: [] };
+      if (report) { deps.emit({ event: 'task-checks', id: task.id, ...report }); }
+    };
+    if (spec.mode !== 'plan') { runner.on('task-completed', reportChecks); }
+    // The agent's output as it arrives, for the daemon to show on this PC. A `remote-*` line is never relayed.
+    const reportOutput = (_task: unknown, chunk: unknown): void => {
+      if (typeof chunk === 'string' && chunk) { deps.emit({ event: 'remote-output', text: chunk.slice(0, LIVE_CHUNK_CHARS) }); }
+    };
+    runner.on('task-output', reportOutput);
     runner.on('task-failed', reportStatuses);
     let delivered = false;
     const onState = (s: string): void => { if (s === 'playing') { delivered = true; } };
@@ -679,6 +710,8 @@ async function runRun(spec: RemoteRunSpec, deps: RemoteChildDeps): Promise<numbe
     } finally {
       reportStatuses();
       runner.off?.('task-completed', reportStatuses);
+      runner.off?.('task-completed', reportChecks);
+      runner.off?.('task-output', reportOutput);
       runner.off?.('task-failed', reportStatuses);
       runner.off?.('state-changed', onState);
       unwireReporting();
@@ -808,6 +841,11 @@ export async function remoteChildMain(): Promise<number> {
     detectEngines: async () => (await probeEngineReport()).engines,
     detectEngineReport: () => probeEngineReport(),
     costLedger: require('../utils/cost-ledger').costLedger,
+    redact: (cwd, text) => {
+      const { reportingSecretValues } = require('./task-reporting');
+      const { createRedactor } = require('../utils/redact');
+      return createRedactor(reportingSecretValues(cwd, process.env)).redact(text).text;
+    },
     setWorkspaceRoot: (root) => shim.__setWorkspaceRoot(root),
     armWatchdog: () => {
       if (watchdogArmed) { return; }
