@@ -196,6 +196,17 @@ The daemon tells ONOSOO which of these it can run in the capabilities' `commands
 In local mode the list also carries `attachments` (images sent with a message) and `local-preview` (the
 `preview-start` / `preview-stop` commands); see [Builder features on your own PC](onosoo-builds.md#builder-features-on-your-own-pc-protocol-v13).
 
+**Checks** make a finished run prove itself. List up to five one-line commands on a project:
+
+```json
+{ "id": "web", "name": "Web", "path": "/home/me/code/web", "checks": ["npm run lint", "npm test"] }
+```
+
+They run in the run's worktree before the agent (to learn what already fails) and after it. A check the change broke goes
+back to the agent for up to two more tries; after that the work is still committed and delivered, and ONOSOO says it is
+not verified. Each check may take 10 minutes, dependencies are installed first if the worktree has none, and a run that
+changed nothing is not checked. Only this file sets them.
+
 A remote run is stopped after **4 hours** at most; ONOSOO shows *"Stopped: the run exceeded the
 4-hour limit for remote runs."* on the run.
 

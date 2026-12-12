@@ -96,7 +96,7 @@ export function buildCommitMessage(req: CommitRequest): string {
   }
 
   lines.push('');
-  lines.push('Committed by MOAG after this task passed verification.');
+  lines.push('Committed by MOAG when this task finished.');
   return lines.join('\n');
 }
 

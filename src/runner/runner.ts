@@ -1596,7 +1596,7 @@ export class TaskRunner {
     // Skipped when already stopped: an aborted baseline would read as "baseline broken".
     if (task.verifyCommand && taskType !== 'check' && !taskAbort.signal.aborted) {
       this.emit('task-output', task, `\n-- Pre-flight baseline: ${task.verifyCommand} --\n`, 'stdout');
-      baselineVerification = await this.runVerification(task.verifyCommand, cwd, resolvedEnv, taskAbort.signal, task);
+      baselineVerification = await this.runVerification(task.verifyCommand, cwd, { ...resolvedEnv, MOAG_VERIFY_PHASE: 'baseline' }, taskAbort.signal, task);
       baselineVerification.baselinePassed = baselineVerification.passed;
       if (!baselineVerification.passed) {
         const haltOnBroken = (() => {
@@ -1697,7 +1697,7 @@ export class TaskRunner {
           changedFilesForScope = nameOnly ? nameOnly.split('\n').filter(f => f.length > 0) : [];
         }
 
-        verification = await this.runVerification(task.verifyCommand, cwd, resolvedEnv, taskAbort.signal, task, changedFilesForScope);
+        verification = await this.runVerification(task.verifyCommand, cwd, { ...resolvedEnv, MOAG_VERIFY_PHASE: 'after' }, taskAbort.signal, task, changedFilesForScope);
 
         // Gap 1: Determine if failure is pre-existing (baseline was already broken)
         if (!verification.passed && baselineVerification && !baselineVerification.passed) {
@@ -2959,7 +2959,7 @@ export class TaskRunner {
     }
 
     const verifyAbort = new AbortController();
-    const timer = setTimeout(() => verifyAbort.abort(), VERIFY_TIMEOUT_MS);
+    const timer = setTimeout(() => verifyAbort.abort(), getConfig('agentTaskPlayer').get<number>('verifyTimeoutMs', VERIFY_TIMEOUT_MS));
     const onParentAbort = () => verifyAbort.abort();
     parentSignal.addEventListener('abort', onParentAbort, { once: true });
     if (parentSignal.aborted) { verifyAbort.abort(); }
