@@ -8,6 +8,11 @@ GitHub release notes (see docs/RELEASING.md). Compare links are at the end.
 
 ## [Unreleased]
 
+### Added
+
+- **Checks on runs started from ONOSOO.** List commands as `"checks"` on a project in `projects.json`. A run that changes code has to pass them: a failure goes back to the agent for up to two more tries, a check that was already failing is not blamed on the run, and ONOSOO shows the result.
+- **Watch a run started from ONOSOO.** In local mode the daemon window now shows Claude's text and each tool call while the run works. The output stays on this PC; ONOSOO receives what it did before.
+
 ## [0.13.0] - 2026-12-06
 
 ### Upgrade notes

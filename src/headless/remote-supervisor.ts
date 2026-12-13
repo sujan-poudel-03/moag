@@ -98,6 +98,8 @@ export interface SupervisorOptions {
   sweep?(): Promise<void>;
   stderr?: (s: string) => void;
   onStarted?(runId: string): void;
+  /** The agent's output while it runs, for this PC only. It is never given to the relay. */
+  onOutput?(text: string): void;
   onExit?(exit: RunExit): void;
   timers?: SupervisorTimers;
   now?: () => Date;
@@ -307,6 +309,11 @@ export class RemoteSupervisor {
         }
         return;
       }
+      case 'remote-output':
+        if (typeof line.text === 'string') {
+          try { this.o.onOutput?.(line.text); } catch { /* showing output never disturbs the run */ }
+        }
+        return;
       case 'remote-no-spend':
         this.noSpend = true;
         return;

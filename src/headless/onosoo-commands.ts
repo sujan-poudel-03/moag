@@ -834,6 +834,7 @@ export class CommandHost {
       op: 'run', runId, projectId: r.project.id, branch, branchPrefix: this.o.branchPrefix, baseSha: inbound.baseSha, startSha: inbound.startSha,
       engine: r.engine, engines, allotment: r.allotment, bundleBytes: inbound.bundle.length, engineEnv: this.o.engineEnv, planKind: r.planKind,
       ...(r.mode === 'plan' ? { mode: 'plan' } : {}),
+      ...(r.mode !== 'plan' && r.project.checks ? { checks: r.project.checks } : {}),
       ...(r.resumeFromMirrorBranch ? { resumeFromMirrorBranch: r.resumeFromMirrorBranch } : {}),
       ...(r.expectedTip ? { expectedTip: r.expectedTip } : {}),
       ...(r.projects.mode === 'local' && this.o.localRoot ? { localRoot: this.o.localRoot } : {}),
