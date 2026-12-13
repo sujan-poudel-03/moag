@@ -42,7 +42,15 @@ export interface ApprovedProject {
    * preview checkout of the project, as this PC's user. Never sent to ONOSOO.
    */
   preview?: { command?: string; install?: string };
+  /**
+   * Commands that must pass for a run's change to count as verified ("npm run lint"). Run in the run's
+   * worktree, through the shell, as the account that runs the agent. Never settable from ONOSOO.
+   */
+  checks?: string[];
 }
+
+/** Most checks one project may list; each is at most MAX_PREVIEW_COMMAND characters. */
+export const MAX_CHECKS = 5;
 
 /** Longest preview command accepted from projects.json. */
 export const MAX_PREVIEW_COMMAND = 500;
@@ -249,6 +257,15 @@ export function loadApprovedProjects(stateDir: string, opts: LoadApprovedProject
           }
         }
       }
+      // Checks fail closed as a whole: a half-read list would call a change verified that was not.
+      let checks: string[] | undefined;
+      if (entry.checks !== undefined) {
+        const list = Array.isArray(entry.checks) ? entry.checks as unknown[] : [];
+        const ok = list.length > 0 && list.length <= MAX_CHECKS
+          && list.every((v) => typeof v === 'string' && v.trim() !== '' && v.length <= MAX_PREVIEW_COMMAND && !/[\r\n\0]/.test(v));
+        if (ok) { checks = (list as string[]).map((v) => v.trim()); }
+        else { errors.push(`${label}: checks must be 1 to ${MAX_CHECKS} one-line commands like ["npm run lint"]; no check is run.`); }
+      }
       let prBase: string | undefined;
       if (entry.pr_base !== undefined) {
         if (typeof entry.pr_base === 'string' && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/.test(entry.pr_base) && !entry.pr_base.includes('..')) { prBase = entry.pr_base; }
@@ -263,7 +280,7 @@ export function loadApprovedProjects(stateDir: string, opts: LoadApprovedProject
         return;
       }
 
-      accepted.push({ project: { id, name: name.slice(0, MAX_NAME), kinds, path: real, ...(delivery !== 'off' ? { delivery } : {}), ...(prBase ? { prBase } : {}), ...(publish ? { publish } : {}), ...(preview ? { preview } : {}) }, cmp, label });
+      accepted.push({ project: { id, name: name.slice(0, MAX_NAME), kinds, path: real, ...(delivery !== 'off' ? { delivery } : {}), ...(prBase ? { prBase } : {}), ...(publish ? { publish } : {}), ...(preview ? { preview } : {}), ...(checks ? { checks } : {}) }, cmp, label });
     });
 
     // Overlapping repositories reject both: a run in one would touch the other.
