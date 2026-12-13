@@ -417,6 +417,12 @@ export interface RunnerEventState {
   budgetHit(): boolean;
 }
 
+/** Agent output made safe to print: terminal control sequences are removed, so it cannot rewrite the screen. */
+export function printableOutput(text: string): string {
+  // eslint-disable-next-line no-control-regex
+  return text.replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
+}
+
 /** Wire runner events to JSONL output. Returns accessors for why a run halted. */
 export function wireEvents(runner: any): RunnerEventState {
   let manualGateHit = false;
@@ -1558,6 +1564,8 @@ function createDaemonRemoteHost(
       stderr,
       onStarted: req.onStarted,
       onExit: req.onExit,
+      // Local mode only: the owner watches their own run in this window. Nothing extra leaves the PC.
+      onOutput: local ? (text: string) => { process.stderr.write(printableOutput(text)); } : undefined,
     }); },
     exportBundle: (projectPath: string, opts: any) => branch.exportInboundBundle(projectPath, opts, branch.spawnBranchGit),
     branchExists: (projectPath: string, name: string) => branch.projectHasBranch(projectPath, name, branch.spawnBranchGit),
